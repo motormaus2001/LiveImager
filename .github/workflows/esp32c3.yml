@@ -1,0 +1,30 @@
+name: Build ESP32-C3 firmware
+on:
+  push:
+    paths: ['esp32c3/**', '.github/workflows/esp32c3.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build
+        run: pio run -d esp32c3
+      - name: Merge into one flashable image
+        run: |
+          B=esp32c3/.pio/build/esp32c3
+          BOOT_APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          python ~/.platformio/packages/tool-esptoolpy/esptool.py --chip esp32c3 merge_bin \
+            -o $B/LiveImagerRemote-full.bin \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$BOOT_APP0" 0x10000 $B/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveImagerRemote-esp32c3
+          path: |
+            esp32c3/.pio/build/esp32c3/LiveImagerRemote-full.bin
+            esp32c3/.pio/build/esp32c3/firmware.bin
