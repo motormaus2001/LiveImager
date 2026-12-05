@@ -229,7 +229,6 @@ static void setupBle() {
   hid->setReportMap((uint8_t*)HID_REPORT_MAP, sizeof(HID_REPORT_MAP));
   mediaInput = hid->getInputReport(1);
   hid->setBatteryLevel(100);
-  hid->startServices();
 
   // Writable Current Time Service (for Android apps / tools such as nRF Connect).
   NimBLEService* cts = server->createService(NimBLEUUID((uint16_t)0x1805));
@@ -237,7 +236,6 @@ static void setupBle() {
       NimBLEUUID((uint16_t)0x2A2B),
       NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC);
   localCtsChr->setCallbacks(new LocalTimeCallbacks());
-  cts->start();
 
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->setName(BT_DEVICE_NAME);
