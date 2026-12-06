@@ -1,33 +1,32 @@
 # LiveImager Remote — ESP32-C3 firmware
 
-A small Bluetooth remote with a display, built on an ESP32-C3:
+A round Bluetooth remote with a touch screen, built on an ESP32-C3:
 
 * **Bluetooth on and visible:** the device advertises as **"LiveImager Remote"** and pairs with "Just Works" pairing (no PIN). After a disconnect it starts advertising again.
-* **Face 1, Audio:** pick Play/Pause, Next, Previous, Volume +, Volume − or Mute, and send it to the phone. The phone sees the device as a Bluetooth media remote (HID), so Spotify, YouTube, the system player and so on all respond.
+* **Face 1, Audio:** tap Play/Pause, Next, Previous, Volume +, Volume − or Mute, and send it to the phone. The phone sees the device as a Bluetooth media remote (HID), so Spotify, YouTube, the system player and so on all respond.
 * **Face 2, Clock:** shows the time and date read from the connected phone.
 
 > The ESP32-C3 has **Bluetooth Low Energy only** and no Classic Bluetooth. It cannot stream or play
 > audio itself. It controls the phone's audio playback.
 
-## Parts
+## Board
 
-| Part | Default wiring |
+Made for the **ESP32-2424S012**: an ESP32-C3 with a 1.28" round 240×240 GC9A01 display and CST816 touch, often sold in a round black case. All pins are preset in [`LiveImagerRemote/config.h`](LiveImagerRemote/config.h):
+
+| Part | Pins |
 |---|---|
-| ESP32-C3 board (DevKitM, SuperMini, XIAO…) | — |
-| SSD1306 128×64 I2C OLED | SDA → GPIO5, SCL → GPIO6, VCC → 3V3, GND → GND |
-| Button | The on-board **BOOT** button (GPIO9) is used. Nothing to wire. |
-| Optional second button | Set `PIN_BTN_FACE` in `config.h`. It switches faces. |
+| Display (SPI) | SCLK 6, MOSI 7, CS 10, DC 2, backlight 3 |
+| Touch (I2C, 0x15) | SDA 4, SCL 5, INT 0, RST 1 |
+| BOOT button | GPIO9 (optional: switches face) |
 
-Change the pins or display type in [`LiveImagerRemote/config.h`](LiveImagerRemote/config.h).
-Boards with a built-in 0.42" OLED (72×40) are supported: enable `DISPLAY_SSD1306_72X40`.
+If colours look wrong, change `LCD_INVERT` or `LCD_BGR`. To turn the picture, change `LCD_ROTATION`.
 
-## Controls (one button)
+## Using it
 
-| Press | Audio face | Clock face |
-|---|---|---|
-| Short | Next command in list | Back to Audio face |
-| Long (0.6 s) | **Send** command (hold on Volume ± to repeat) | Re-read time from phone |
-| Double-click | Switch face | Switch face |
+* **Not connected:** a pulsing blue ring and **"Ready to pair"**. Pair it from the phone's Bluetooth settings.
+* **Audio face:** tap ⏯ (middle), ⏮ / ⏭ (left / right), Volume + / − (top / bottom) or Mute (bottom right). Hold Volume + or − to keep changing the volume.
+* **Clock face:** analog and digital clock with the date. Long-press to re-read the time from the phone.
+* **Swipe left or right** (or press BOOT) to switch between the faces.
 
 ## Where the time comes from
 
@@ -45,13 +44,13 @@ Boards with a built-in 0.42" OLED (72×40) are supported: enable `DISPLAY_SSD130
 In Chrome, open <https://espressif.github.io/esptool-js/>, connect the board, and flash
 `LiveImagerRemote-full.bin` at address **0x0**.
 
-**Arduino IDE:** install the *esp32 by Espressif* boards package, then the libraries **NimBLE-Arduino** (2.x) and **U8g2**.
+**Arduino IDE:** install the *esp32 by Espressif* boards package, then the libraries **NimBLE-Arduino** (2.x) and **LovyanGFX**.
 Open `LiveImagerRemote/LiveImagerRemote.ino`, choose **ESP32C3 Dev Module**, set *USB CDC On Boot: Enabled*, and click Upload.
 
 **PlatformIO:** run `pio run -d esp32c3 -t upload`.
 
 ## Pairing
 
-1. Power the board. The screen shows **Pairing mode**, and the Bluetooth icon blinks.
+1. Power the board. The screen shows **Ready to pair** with a pulsing ring.
 2. On the phone, open **Settings → Bluetooth** and tap **LiveImager Remote**.
-3. The icon stops blinking. Press the button to choose a command, then hold it to send.
+3. The screen switches to the playback buttons.
