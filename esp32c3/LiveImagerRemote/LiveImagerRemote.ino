@@ -10,6 +10,9 @@
  *    connected phone (Bluetooth Current Time Service, 0x1805).
  *
  *  Swipe left/right (or press BOOT) to switch faces.
+ *  The clock face scrolls the playing song's title (iPhone: automatic via
+ *  Apple Media Service; Android/apps: write UTF-8 text to the "Now Playing"
+ *  characteristic 7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10).
  *  After 10 s without activity the clock is shown; tapping the clock
  *  skips to the next song and returns to the media page.
  *  Hold Volume +/- to repeat. Long-press the clock to re-read the time.
@@ -188,6 +191,22 @@ static bool timeValid = false;
 static uint32_t lastTimeSyncMs = 0;
 static const char* timeSource = "";
 
+// "Now playing" text, written by BLE callbacks, read by the drawing code.
+static portMUX_TYPE trackMux = portMUX_INITIALIZER_UNLOCKED;
+static char trackTitle[96] = "";
+static char trackArtist[64] = "";
+static char trackLine[168] = "";      // what the clock face scrolls
+static volatile bool trackChanged = false;
+static uint32_t trackShownAt = 0;     // start of the current scroll run
+
+// Apple Media Service (iPhone): delivers title/artist of the playing song.
+static const char* AMS_SERVICE = "89D3502B-0F36-433A-8EF4-C502AD55F8DC";
+static const char* AMS_ENTITY_UPDATE = "2F7CABCE-808D-411F-9A0C-BB92BA96C102";
+
+// Own "Now Playing" service, for Android or any app: write UTF-8 text.
+static const char* NOWPLAYING_SERVICE = "7F1E0001-5A7C-4B8E-9F3D-2C6A1B0E4D10";
+static const char* NOWPLAYING_TITLE = "7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10";
+
 static const char* flashText = nullptr;
 static uint32_t flashUntilMs = 0;
 
@@ -233,22 +252,113 @@ static void onRemoteTimeNotify(NimBLERemoteCharacteristic*, uint8_t* data,
   applyCurrentTime(data, len, "phone");
 }
 
+// Copy UTF-8 text into an ASCII buffer the display fonts can show.
+// Common accented letters become their plain form (ä -> ae, é -> e ...).
+static void toDisplayText(const uint8_t* in, size_t len, char* out, size_t outSize) {
+  size_t o = 0;
+  auto put = [&](const char* t) {
+    while (*t && o + 1 < outSize) out[o++] = *t++;
+  };
+  for (size_t i = 0; i < len && in[i];) {
+    uint32_t c = in[i];
+    int n = 1;
+    if (c >= 0xF0 && i + 3 < len) { c = ((c & 7) << 18) | ((in[i + 1] & 63) << 12) | ((in[i + 2] & 63) << 6) | (in[i + 3] & 63); n = 4; }
+    else if (c >= 0xE0 && i + 2 < len) { c = ((c & 15) << 12) | ((in[i + 1] & 63) << 6) | (in[i + 2] & 63); n = 3; }
+    else if (c >= 0xC0 && i + 1 < len) { c = ((c & 31) << 6) | (in[i + 1] & 63); n = 2; }
+    i += n;
+
+    if (c >= 0x20 && c < 0x7F) { char b[2] = {(char)c, 0}; put(b); continue; }
+    switch (c) {
+      case 0xE4: put("ae"); continue;  case 0xC4: put("Ae"); continue;
+      case 0xF6: put("oe"); continue;  case 0xD6: put("Oe"); continue;
+      case 0xFC: put("ue"); continue;  case 0xDC: put("Ue"); continue;
+      case 0xDF: put("ss"); continue;
+      case 0x2018: case 0x2019: put("'"); continue;
+      case 0x201C: case 0x201D: put("\""); continue;
+      case 0x2013: case 0x2014: put("-"); continue;
+      case 0x2026: put("..."); continue;
+      case '\n': case '\t': put(" "); continue;
+    }
+    if (c >= 0xC0 && c <= 0xFF) {  // other Latin-1 letters -> base letter
+      static const char base[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+      char b[2] = {base[c - 0xC0], 0};
+      put(b);
+    }
+    // anything else (emoji, CJK ...) is skipped
+  }
+  out[o] = 0;
+}
+
+static void setTrack(const char* title, const char* artist) {
+  taskENTER_CRITICAL(&trackMux);
+  if (title) strlcpy(trackTitle, title, sizeof(trackTitle));
+  if (artist) strlcpy(trackArtist, artist, sizeof(trackArtist));
+  if (trackTitle[0] && trackArtist[0])
+    snprintf(trackLine, sizeof(trackLine), "%s  -  %s", trackTitle, trackArtist);
+  else
+    snprintf(trackLine, sizeof(trackLine), "%s", trackTitle[0] ? trackTitle : trackArtist);
+  trackChanged = true;
+  taskEXIT_CRITICAL(&trackMux);
+}
+
+// AMS notification: [EntityID, AttributeID, Flags, UTF-8 value...]
+static void onAmsEntityUpdate(NimBLERemoteCharacteristic*, uint8_t* d, size_t len, bool) {
+  if (len < 3 || d[0] != 2) return;  // 2 = Track entity
+  char text[96];
+  toDisplayText(d + 3, len - 3, text, sizeof(text));
+  if (d[1] == 0) setTrack(nullptr, text);       // 0 = Artist
+  else if (d[1] == 2) setTrack(text, nullptr);  // 2 = Title
+}
+
+// Android / app: plain UTF-8 text, e.g. "Song - Artist".
+class NowPlayingCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo&) override {
+    NimBLEAttValue v = c->getValue();
+    char text[96];
+    toDisplayText(v.data(), v.size(), text, sizeof(text));
+    taskENTER_CRITICAL(&trackMux);
+    trackArtist[0] = 0;
+    taskEXIT_CRITICAL(&trackMux);
+    setTrack(text, nullptr);
+  }
+};
+
+static bool phoneServicesDone = false;
+
+// Runs once per connection, in loop(): find the phone's time and media services.
+static void discoverPhoneServices() {
+  phoneServicesDone = true;
+  NimBLEClient* client = server->getClient(bleConnHandle);
+  if (!client) return;
+
+  NimBLERemoteService* cts = client->getService(NimBLEUUID((uint16_t)0x1805));
+  if (cts) {
+    remoteCtsChr = cts->getCharacteristic(NimBLEUUID((uint16_t)0x2A2B));
+    if (remoteCtsChr && remoteCtsChr->canNotify())
+      remoteCtsChr->subscribe(true, onRemoteTimeNotify);
+  } else {
+    Serial.println("Phone has no Current Time Service (normal for Android).");
+    if (!timeValid) flash("Phone sends no time", 1800);
+  }
+
+  NimBLERemoteService* ams = client->getService(NimBLEUUID(AMS_SERVICE));
+  if (ams) {
+    NimBLERemoteCharacteristic* upd = ams->getCharacteristic(NimBLEUUID(AMS_ENTITY_UPDATE));
+    if (upd && upd->subscribe(true, onAmsEntityUpdate)) {
+      const uint8_t track[] = {2, 0, 2};  // Track entity: Artist, Title
+      upd->writeValue(track, sizeof(track), true);
+      Serial.println("Apple Media Service: subscribed to song title");
+    }
+  } else {
+    Serial.println("Phone has no Apple Media Service (normal for Android).");
+  }
+}
+
 // Runs in loop(): GATT client calls block, so never call them from callbacks.
 static void syncTimeFromPhone() {
   if (!bleConnected || !server) return;
-  if (!remoteCtsChr) {
-    NimBLEClient* client = server->getClient(bleConnHandle);
-    if (!client) return;
-    NimBLERemoteService* cts = client->getService(NimBLEUUID((uint16_t)0x1805));
-    if (!cts) {
-      Serial.println("Phone has no Current Time Service (normal for Android).");
-      if (!timeValid) flash("Phone sends no time", 1800);
-      return;
-    }
-    remoteCtsChr = cts->getCharacteristic(NimBLEUUID((uint16_t)0x2A2B));
-    if (!remoteCtsChr) return;
-    if (remoteCtsChr->canNotify()) remoteCtsChr->subscribe(true, onRemoteTimeNotify);
-  }
+  if (!phoneServicesDone) discoverPhoneServices();
+  if (!remoteCtsChr) return;
   if (remoteCtsChr->canRead()) {
     NimBLEAttValue v = remoteCtsChr->readValue();
     if (applyCurrentTime(v.data(), v.size(), "phone")) flash("Time synced");
@@ -264,6 +374,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     bleSecure = false;
     bleConnHandle = info.getConnHandle();
     remoteCtsChr = nullptr;
+    phoneServicesDone = false;
     Serial.printf("Connected: %s\n", info.getAddress().toString().c_str());
     NimBLEDevice::startSecurity(info.getConnHandle());
   }
@@ -274,6 +385,8 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     bleConnHandle = BLE_HS_CONN_HANDLE_NONE;
     remoteCtsChr = nullptr;
     timeSyncPending = false;
+    phoneServicesDone = false;
+    setTrack("", "");
     Serial.printf("Disconnected (reason %d), advertising again\n", reason);
   }
 
@@ -320,11 +433,27 @@ static void setupBle() {
       NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC);
   localCtsChr->setCallbacks(new LocalTimeCallbacks());
 
+  NimBLEService* np = server->createService(NimBLEUUID(NOWPLAYING_SERVICE));
+  NimBLECharacteristic* npTitle = np->createCharacteristic(
+      NimBLEUUID(NOWPLAYING_TITLE), NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  npTitle->setCallbacks(new NowPlayingCallbacks());
+
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->setName(BT_DEVICE_NAME);
   adv->setAppearance(HID_KEYBOARD);
   adv->addServiceUUID(hid->getHidService()->getUUID());
-  adv->enableScanResponse(true);
+  // Scan response: ask iPhones to offer the Apple Media Service
+  // (service solicitation, AD type 0x15, 128-bit UUID little-endian).
+  {
+    NimBLEUUID ams(AMS_SERVICE);
+    const uint8_t* u = ams.getValue();
+    uint8_t ad[18] = {17, 0x15};
+    memcpy(ad + 2, u, 16);
+    NimBLEAdvertisementData sr;
+    sr.addData(ad, sizeof(ad));
+    adv->enableScanResponse(true);
+    adv->setScanResponseData(sr);
+  }
   adv->start();
   Serial.println("Advertising as \"" BT_DEVICE_NAME "\"");
 }
@@ -473,6 +602,34 @@ static void drawAudioFace() {
   drawFaceDots();
 }
 
+// Song title band on the clock face, scrolling slowly from right to left.
+static constexpr int TICKER_X = 46, TICKER_W = 148, TICKER_Y = 186, TICKER_H = 22;
+static constexpr int TICKER_SPEED = 28;  // pixels per second
+
+static void drawTrackTicker() {
+  char line[sizeof(trackLine)];
+  taskENTER_CRITICAL(&trackMux);
+  memcpy(line, trackLine, sizeof(line));
+  bool changed = trackChanged;
+  trackChanged = false;
+  taskEXIT_CRITICAL(&trackMux);
+  if (changed) trackShownAt = millis();
+  if (!line[0]) return;
+
+  gfx->setFont(&lgfx::fonts::FreeSans9pt7b);
+  gfx->setTextColor(COL_PLAY);
+  gfx->setTextDatum(lgfx::textdatum::middle_left);
+  int tw = gfx->textWidth(line);
+  int cy = TICKER_Y + TICKER_H / 2;
+
+  gfx->setClipRect(TICKER_X, TICKER_Y, TICKER_W, TICKER_H);
+  // Enter at the right edge, leave at the left edge, then start again.
+  uint32_t travel = tw + TICKER_W;
+  uint32_t offset = ((millis() - trackShownAt) * TICKER_SPEED / 1000) % travel;
+  gfx->drawString(line, TICKER_X + TICKER_W - (int)offset, cy);
+  gfx->clearClipRect();
+}
+
 static void drawClockFace() {
   // dial
   gfx->fillArc(CX, CY, 119, 116, 0, 360, COL_RING);
@@ -494,6 +651,7 @@ static void drawClockFace() {
     gfx->setFont(&lgfx::fonts::FreeSans9pt7b);
     gfx->setTextColor(COL_DIM);
     gfx->drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, CY + 40);
+    drawTrackTicker();
     drawFaceDots();
     return;
   }
@@ -526,6 +684,8 @@ static void drawClockFace() {
     float a = frac * 2 * PI;
     gfx->drawWideLine(CX, CY, CX + sinf(a) * len, CY - cosf(a) * len, w, col);
   };
+  drawTrackTicker();
+
   hand(hr / 12.0f, 52, 3.0f, COL_TEXT);
   hand(min / 60.0f, 78, 2.0f, COL_TEXT);
   hand(sec / 60.0f, 92, 1.0f, COL_WARN);

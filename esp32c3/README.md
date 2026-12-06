@@ -37,6 +37,17 @@ If colours look wrong, change `LCD_INVERT` or `LCD_BGR`. To turn the picture, ch
 
   After it is set once, the ESP32 keeps counting the time while powered.
 
+## Song title on the clock face
+
+The clock page scrolls the title and artist of the song that is playing, slowly from right to left.
+
+* **iPhone:** works on its own. The remote reads the *Apple Media Service* after pairing.
+* **Android:** Android has no standard way to share the song title over Bluetooth, so an app on the phone must send it. The app writes UTF-8 text, such as `Song - Artist`, to the remote's **Now Playing** characteristic:
+  * service `7F1E0001-5A7C-4B8E-9F3D-2C6A1B0E4D10`
+  * characteristic `7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10` (write)
+
+Letters like ä, ö, ü and é are shown as ae, oe, ue and e. Emoji and other scripts are left out.
+
 ## Build and flash
 
 **Without installing anything:** every push builds the firmware in the **Actions** tab
