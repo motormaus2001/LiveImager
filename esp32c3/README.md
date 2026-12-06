@@ -25,7 +25,7 @@ If colours look wrong, change `LCD_INVERT` or `LCD_BGR`. To turn the picture, ch
 
 * **Not connected:** a pulsing blue ring and **"Ready to pair"**. Pair it from the phone's Bluetooth settings.
 * **Audio face:** tap ⏯ (middle), ⏮ / ⏭ (left / right), Volume + / − (top / bottom) or Mute (bottom right). Hold Volume + or − to keep changing the volume.
-* **Clock face:** analog and digital clock with the date. After 10 s without touches, the remote switches here by itself. **Tap** the clock to skip to the next song and go back to the media page. Long-press to re-read the time from the phone.
+* **Clock face:** weekday and large date (top), song title (middle, scrolling) and large digital time (bottom). The seconds run as a blue arc around the edge. After 10 s without touches, the remote switches here by itself. **Tap** the clock to skip to the next song and go back to the media page. Long-press to re-read the time from the phone.
 * **Swipe left or right** (or press BOOT) to switch between the faces.
 
 ## Where the time comes from

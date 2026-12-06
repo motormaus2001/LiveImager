@@ -6,7 +6,8 @@
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute. Sent to the phone as a BLE media remote (HID), so the phone's
  *    current player reacts.
- *  - Face 2 "Clock": analog + digital clock with the time read from the
+ *  - Face 2 "Clock": date, song title and digital time (seconds run as an
+ *    arc around the edge), with the time read from the
  *    connected phone (Bluetooth Current Time Service, 0x1805).
  *
  *  Swipe left/right (or press BOOT) to switch faces.
@@ -602,9 +603,10 @@ static void drawAudioFace() {
   drawFaceDots();
 }
 
-// Song title band on the clock face, scrolling slowly from right to left.
-static constexpr int TICKER_X = 46, TICKER_W = 148, TICKER_Y = 186, TICKER_H = 22;
-static constexpr int TICKER_SPEED = 28;  // pixels per second
+// Song title band in the middle of the clock face, scrolling slowly from
+// right to left.
+static constexpr int TICKER_X = 24, TICKER_W = 192, TICKER_Y = 98, TICKER_H = 42;
+static constexpr int TICKER_SPEED = 30;  // pixels per second
 
 static void drawTrackTicker() {
   char line[sizeof(trackLine)];
@@ -616,7 +618,7 @@ static void drawTrackTicker() {
   if (changed) trackShownAt = millis();
   if (!line[0]) return;
 
-  gfx->setFont(&lgfx::fonts::FreeSans9pt7b);
+  gfx->setFont(&lgfx::fonts::FreeSans18pt7b);
   gfx->setTextColor(COL_PLAY);
   gfx->setTextDatum(lgfx::textdatum::middle_left);
   int tw = gfx->textWidth(line);
@@ -630,27 +632,35 @@ static void drawTrackTicker() {
   gfx->clearClipRect();
 }
 
+// Seconds shown as a blue arc running around the edge (starts at 12 o'clock).
+static void drawSecondsArc(float sec) {
+  float end = 270.0f + sec * 6.0f;  // 0 deg = 3 o'clock, clockwise
+  if (end <= 360.0f) {
+    gfx->fillArc(CX, CY, 119, 115, 270.0f, end, COL_ACCENT);
+  } else {
+    gfx->fillArc(CX, CY, 119, 115, 270.0f, 360.0f, COL_ACCENT);
+    gfx->fillArc(CX, CY, 119, 115, 0.0f, end - 360.0f, COL_ACCENT);
+  }
+}
+
 static void drawClockFace() {
-  // dial
-  gfx->fillArc(CX, CY, 119, 116, 0, 360, COL_RING);
-  for (int i = 0; i < 60; i++) {
-    float a = i * 6 * DEG_TO_RAD;
-    bool hour = (i % 5) == 0;
-    int r0 = hour ? 100 : 106, r1 = 112;
-    int x0 = CX + sinf(a) * r0, y0 = CY - cosf(a) * r0;
-    int x1 = CX + sinf(a) * r1, y1 = CY - cosf(a) * r1;
-    if (hour) gfx->drawWideLine(x0, y0, x1, y1, 1.2f, COL_TEXT);
-    else gfx->drawLine(x0, y0, x1, y1, COL_DIM);
+  // dial: hour marks
+  gfx->fillArc(CX, CY, 119, 115, 0, 360, COL_RING);
+  for (int i = 0; i < 12; i++) {
+    float a = i * 30 * DEG_TO_RAD;
+    gfx->drawWideLine(CX + sinf(a) * 104, CY - cosf(a) * 104, CX + sinf(a) * 111,
+                      CY - cosf(a) * 111, 1.2f, COL_DIM);
   }
 
+  gfx->setTextDatum(lgfx::textdatum::middle_center);
+
   if (!timeValid) {
-    gfx->setTextDatum(lgfx::textdatum::middle_center);
-    gfx->setFont(&lgfx::fonts::Font7);
-    gfx->setTextColor(0x30384A);
-    gfx->drawString("--:--", CX, CY - 8);
     gfx->setFont(&lgfx::fonts::FreeSans9pt7b);
     gfx->setTextColor(COL_DIM);
-    gfx->drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, CY + 40);
+    gfx->drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, 66);
+    gfx->setFont(&lgfx::fonts::FreeSansBold24pt7b);
+    gfx->setTextColor(0x30384A);
+    gfx->drawString("--:--", CX, 170);
     drawTrackTicker();
     drawFaceDots();
     return;
@@ -661,36 +671,30 @@ static void drawClockFace() {
   gmtime_r(&now, &t);
   struct timeval tv;
   gettimeofday(&tv, nullptr);
+  drawSecondsArc(t.tm_sec + tv.tv_usec / 1e6f);
 
   char buf[24];
+
+  // Weekday (small) and date (large) at the top
+  gfx->setFont(&lgfx::fonts::FreeSansBold9pt7b);
+  gfx->setTextColor(COL_DIM);
+  strftime(buf, sizeof(buf), "%A", &t);
+  gfx->drawString(buf, CX, 36);
+
+  gfx->setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  gfx->setTextColor(COL_ACCENT);
+  strftime(buf, sizeof(buf), "%d %b", &t);
+  gfx->drawString(buf, CX, 68);
+
+  // Song title (middle)
+  drawTrackTicker();
   gfx->setTextDatum(lgfx::textdatum::middle_center);
 
-  // date (top) and digital time (bottom)
-  strftime(buf, sizeof(buf), "%a %d %b", &t);
-  gfx->setFont(&lgfx::fonts::FreeSansBold9pt7b);
-  gfx->setTextColor(COL_ACCENT);
-  gfx->drawString(buf, CX, 70);
-
+  // Digital time (bottom)
   strftime(buf, sizeof(buf), "%H:%M", &t);
-  gfx->setFont(&lgfx::fonts::FreeSansBold12pt7b);
+  gfx->setFont(&lgfx::fonts::FreeSansBold24pt7b);
   gfx->setTextColor(COL_TEXT);
-  gfx->drawString(buf, CX, 166);
-
-  // hands
-  float sec = t.tm_sec + tv.tv_usec / 1e6f;
-  float min = t.tm_min + sec / 60.0f;
-  float hr = (t.tm_hour % 12) + min / 60.0f;
-  auto hand = [](float frac, int len, float w, uint32_t col) {
-    float a = frac * 2 * PI;
-    gfx->drawWideLine(CX, CY, CX + sinf(a) * len, CY - cosf(a) * len, w, col);
-  };
-  drawTrackTicker();
-
-  hand(hr / 12.0f, 52, 3.0f, COL_TEXT);
-  hand(min / 60.0f, 78, 2.0f, COL_TEXT);
-  hand(sec / 60.0f, 92, 1.0f, COL_WARN);
-  gfx->fillCircle(CX, CY, 6, COL_WARN);
-  gfx->fillCircle(CX, CY, 2, COL_BG);
+  gfx->drawString(buf, CX, 170);
 
   drawFaceDots();
 }
