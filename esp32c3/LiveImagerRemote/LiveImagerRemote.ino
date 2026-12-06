@@ -10,6 +10,8 @@
  *    connected phone (Bluetooth Current Time Service, 0x1805).
  *
  *  Swipe left/right (or press BOOT) to switch faces.
+ *  After 10 s without activity the clock is shown; tapping the clock
+ *  skips to the next song and returns to the media page.
  *  Hold Volume +/- to repeat. Long-press the clock to re-read the time.
  *
  *  The ESP32-C3 has Bluetooth LE only, so it cannot play audio itself;
@@ -132,14 +134,18 @@ struct MediaButton {
 };
 
 static const MediaButton BUTTONS[] = {
-    {IC_PLAY, 0x00CD, 120, 124, 40, false, "Play/Pause"},
-    {IC_PREV, 0x00B6, 50, 124, 27, false, "Previous"},
-    {IC_NEXT, 0x00B5, 190, 124, 27, false, "Next"},
-    {IC_VOLUP, 0x00E9, 120, 56, 25, true, "Volume +"},
-    {IC_VOLDN, 0x00EA, 120, 192, 25, true, "Volume -"},
+    {IC_PLAY, 0x00CD, 120, 120, 46, false, "Play/Pause"},
+    {IC_PREV, 0x00B6, 38, 120, 32, false, "Previous"},
+    {IC_NEXT, 0x00B5, 202, 120, 32, false, "Next"},
+    {IC_VOLUP, 0x00E9, 120, 46, 22, true, "Volume +"},
+    {IC_VOLDN, 0x00EA, 120, 192, 22, true, "Volume -"},
     {IC_MUTE, 0x00E2, 190, 186, 17, false, "Mute"},
 };
 static const int BUTTON_COUNT = sizeof(BUTTONS) / sizeof(BUTTONS[0]);
+static const int BTN_NEXT_INDEX = 2;
+
+// Switch to the clock after this long without touches or button presses.
+static constexpr uint32_t IDLE_TO_CLOCK_MS = 10000;
 
 // Consumer Control report, ID 1: one 16-bit usage (array style).
 static const uint8_t HID_REPORT_MAP[] = {
@@ -354,22 +360,33 @@ static void drawSpeaker(int x, int y, uint32_t col) {
   gfx->fillTriangle(x - 5, y, x + 3, y - 9, x + 3, y + 9, col);
 }
 
+// Icon artwork is designed at s = 1; play/prev/next are drawn larger.
 static void drawIcon(Icon ic, int x, int y, uint32_t col) {
+  auto P = [](float v, float s) { return (int)lroundf(v * s); };
+  float s;
   switch (ic) {
     case IC_PLAY:  // play triangle + pause bars
-      gfx->fillTriangle(x - 16, y - 13, x - 16, y + 13, x + 2, y, col);
-      gfx->fillRect(x + 6, y - 12, 5, 24, col);
-      gfx->fillRect(x + 14, y - 12, 5, 24, col);
+      s = 1.3f;
+      gfx->fillTriangle(x + P(-16, s), y + P(-13, s), x + P(-16, s), y + P(13, s),
+                        x + P(2, s), y, col);
+      gfx->fillRect(x + P(6, s), y + P(-12, s), P(5, s), P(24, s), col);
+      gfx->fillRect(x + P(14, s), y + P(-12, s), P(5, s), P(24, s), col);
       break;
     case IC_PREV:
-      gfx->fillRect(x - 11, y - 9, 3, 18, col);
-      gfx->fillTriangle(x - 8, y, x + 1, y - 9, x + 1, y + 9, col);
-      gfx->fillTriangle(x + 1, y, x + 10, y - 9, x + 10, y + 9, col);
+      s = 1.35f;
+      gfx->fillRect(x + P(-11, s), y + P(-9, s), P(3, s), P(18, s), col);
+      gfx->fillTriangle(x + P(-8, s), y, x + P(1, s), y + P(-9, s), x + P(1, s),
+                        y + P(9, s), col);
+      gfx->fillTriangle(x + P(1, s), y, x + P(10, s), y + P(-9, s), x + P(10, s),
+                        y + P(9, s), col);
       break;
     case IC_NEXT:
-      gfx->fillTriangle(x - 10, y - 9, x - 10, y + 9, x - 1, y, col);
-      gfx->fillTriangle(x - 1, y - 9, x - 1, y + 9, x + 8, y, col);
-      gfx->fillRect(x + 8, y - 9, 3, 18, col);
+      s = 1.35f;
+      gfx->fillTriangle(x + P(-10, s), y + P(-9, s), x + P(-10, s), y + P(9, s),
+                        x + P(-1, s), y, col);
+      gfx->fillTriangle(x + P(-1, s), y + P(-9, s), x + P(-1, s), y + P(9, s),
+                        x + P(8, s), y, col);
+      gfx->fillRect(x + P(8, s), y + P(-9, s), P(3, s), P(18, s), col);
       break;
     case IC_VOLUP:
       drawSpeaker(x - 2, y, col);
@@ -530,6 +547,8 @@ static void render() {
 // ---------------------------------------------------------------------------
 // Input: touch (tap / hold / swipe) and the optional push button
 // ---------------------------------------------------------------------------
+static uint32_t lastActivityMs = 0;
+
 static void switchFace() {
   face = (face == FACE_AUDIO) ? FACE_CLOCK : FACE_AUDIO;
 }
@@ -554,6 +573,7 @@ static void handleTouch() {
   uint32_t now = millis();
 
   if (touching) {
+    lastActivityMs = now;
     if (!down) {
       down = true;
       held = false;
@@ -596,6 +616,14 @@ static void handleTouch() {
 
   if (abs(dx) > 50 && abs(dx) > abs(dy)) {
     switchFace();
+  } else if (face == FACE_CLOCK && !held) {
+    // Tap on the clock: next song, back to the media page.
+    face = FACE_AUDIO;
+    if (bleConnected) {
+      sendMediaKey(BUTTONS[BTN_NEXT_INDEX].usage);
+      litButton = BTN_NEXT_INDEX;
+      litUntilMs = now + 400;
+    }
   } else if (pressedButton >= 0 && !held) {
     sendMediaKey(BUTTONS[pressedButton].usage);
     litButton = pressedButton;
@@ -612,6 +640,7 @@ static void handleButton() {
   if (d != last && millis() - changed > 30) {
     changed = millis();
     last = d;
+    lastActivityMs = millis();
     if (d) switchFace();
   }
 #endif
@@ -682,6 +711,10 @@ void loop() {
       millis() - lastTimeSyncMs > TIME_RESYNC_MS) {
     timeSyncDueMs = millis();
     timeSyncPending = true;
+  }
+
+  if (face == FACE_AUDIO && millis() - lastActivityMs > IDLE_TO_CLOCK_MS) {
+    face = FACE_CLOCK;
   }
 
   static uint32_t lastDraw = 0;
