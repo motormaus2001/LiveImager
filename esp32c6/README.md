@@ -5,10 +5,10 @@ Firmware for the Waveshare **ESP32-C6-Touch-AMOLED-2.16**: an ESP32-C6 with a 2.
 It works like the earlier ESP32-C3 version, adapted to this board:
 
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
-* **Audio face:** square touch buttons for Previous, Play/Pause and Next, with Mute below. Volume is on the side buttons.
-* **Clock face:** weekday, large date, the song title scrolling in the middle, and the large time. The seconds run as a blue arc around the edge.
-* After 10 s without activity it switches to the clock. **Tap** the clock to skip to the next song and go back to the media page. **Swipe** left or right to move between the three faces: Audio, Clock and Brightness. Long-press the clock to re-read the time.
-* **Brightness face:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
+* **Page 1, Media:** amber-coloured square buttons for Previous, Play/Pause and Next, with Mute below. Text uses the iPhone default size (17 pt). Volume is on the side buttons.
+* **Page 3, Clock:** weekday, large date, the song title scrolling in the middle, and the large time. The seconds run as a blue arc around the edge.
+* After 10 s without activity it switches to the clock. **Tap** the clock to skip to the next song and go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock. **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
+* **Page 2, Brightness:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause. Hold + or − to repeat.
 * **Battery:** the charge level is shown at the top and sent to the phone as the Bluetooth battery level.
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app.

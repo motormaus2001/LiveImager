@@ -122,11 +122,11 @@ static LGFX_Sprite cv(&lcd);  // 480x480 frame buffer, 4-bit palette (113 KB)
 // Palette (16 colours). Drawing uses these index numbers.
 enum : int {
   C_BG, C_RING, C_BTN, C_ACCENT, C_PLAY, C_TEXT, C_DIM, C_WARN,
-  C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_SPARE1, C_SPARE2
+  C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_AMBER_BG, C_SPARE2
 };
 static uint32_t PALETTE[16] = {
     0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF6B4A,
-    0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, 0xFFC107, 0x000000, 0x000000};
+    0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, 0xFFC107, 0x3A2C08, 0x000000};
 
 // RGB565 (byte-swapped, as the panel expects) for each palette entry.
 static uint16_t palette565[16];
@@ -341,7 +341,7 @@ static const uint8_t HID_REPORT_MAP[] = {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-enum Face { FACE_AUDIO = 0, FACE_CLOCK = 1, FACE_BRIGHTNESS = 2, FACE_COUNT = 3 };
+enum Face { FACE_AUDIO = 0, FACE_BRIGHTNESS = 1, FACE_CLOCK = 2, FACE_COUNT = 3 };
 
 // Screen brightness in percent (5..100), stored in flash.
 static Preferences prefs;
@@ -708,10 +708,17 @@ static void drawIcon(Icon ic, int x, int y, int col) {
   }
 }
 
+// Page 1 (media) uses amber, the other pages blue.
+static int pageAccent() { return face == FACE_AUDIO ? C_AMBER : C_ACCENT; }
+
+// iPhone's default text size is 17 pt (about 2.6 mm tall). On this 314 ppi
+// screen that is about 33 px, closest to FreeSans 18pt (35 px).
+static const lgfx::IFont* const FONT_BODY = &lgfx::fonts::FreeSans18pt7b;
+
 static void drawFaceDots() {
   for (int i = 0; i < FACE_COUNT; i++) {
     int x = CX - 28 + i * 28, y = 452;
-    if (i == face) cv.fillCircle(x, y, 8, C_ACCENT);
+    if (i == face) cv.fillCircle(x, y, 8, pageAccent());
     else cv.drawCircle(x, y, 8, C_DIM);
   }
 }
@@ -721,27 +728,28 @@ static void drawBattery() {
   if (batteryPercent < 0) return;
   char txt[8];
   snprintf(txt, sizeof(txt), "%d%%", batteryPercent);
-  cv.setFont(&lgfx::fonts::FreeSansBold9pt7b);
+  bool body = (face == FACE_AUDIO);  // page 1: iPhone body text size
+  cv.setFont(body ? FONT_BODY : &lgfx::fonts::FreeSansBold9pt7b);
   int tw = cv.textWidth(txt);
-  int bw = 30, bh = 15, gap = 6;
-  int x = CX - (bw + 3 + gap + tw) / 2, y = 22;
-  int col = batteryCharging ? C_ACCENT : (batteryPercent <= 20 ? C_WARN : C_PLAY);
+  int bw = body ? 44 : 30, bh = body ? 22 : 15, gap = 8;
+  int x = CX - (bw + 3 + gap + tw) / 2, y = body ? 30 : 22;
+  int col = batteryCharging ? pageAccent() : (batteryPercent <= 20 ? C_WARN : C_PLAY);
   cv.drawRoundRect(x, y - bh / 2, bw, bh, 3, C_DIM);
   cv.fillRect(x + bw, y - 3, 3, 6, C_DIM);
   int fw = (bw - 4) * batteryPercent / 100;
   if (fw > 0) cv.fillRect(x + 2, y - bh / 2 + 2, fw, bh - 4, col);
-  cv.setTextColor(batteryCharging ? C_ACCENT : C_DIM);
+  cv.setTextColor(batteryCharging ? pageAccent() : C_DIM);
   cv.setTextDatum(lgfx::textdatum::middle_left);
   cv.drawString(txt, x + bw + 3 + gap, y);
 }
 
 static void drawFlash() {
   if (!flashText || millis() > flashUntilMs) return;
-  cv.setFont(&lgfx::fonts::FreeSans18pt7b);
+  cv.setFont(FONT_BODY);
   cv.setTextSize(1);
   int w = cv.textWidth(flashText) + 48;
   cv.fillRoundRect(CX - w / 2, CY - 32, w, 64, 32, C_FLASH_BG);
-  cv.drawRoundRect(CX - w / 2, CY - 32, w, 64, 32, C_ACCENT);
+  cv.drawRoundRect(CX - w / 2, CY - 32, w, 64, 32, pageAccent());
   cv.setTextColor(C_TEXT);
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.drawString(flashText, CX, CY);
@@ -753,22 +761,22 @@ static void drawFlash() {
 static void drawPairingScreen() {
   float pulse = 0.5f + 0.5f * sinf(millis() / 300.0f);
   uint8_t b = 60 + (uint8_t)(150 * pulse);
-  setPaletteEntry(C_PULSE, ((uint32_t)(b / 4) << 16) | ((uint32_t)(b / 2) << 8) | b);
+  // pulsing amber ring (0xFFC107 scaled by b)
+  setPaletteEntry(C_PULSE, ((uint32_t)b << 16) | ((uint32_t)(b * 193 / 255) << 8) | (b * 7 / 255));
   cv.fillArc(CX, CY, 239, 226, 0, 360, C_PULSE);
 
-  cv.fillCircle(CX, 184, 64, C_PAIR_BG);
-  drawBtRune(CX - 2, 184, 68, C_TEXT, 4);
+  cv.fillCircle(CX, 184, 64, C_AMBER_BG);
+  drawBtRune(CX - 2, 184, 68, C_AMBER, 4);
 
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.setTextSize(1);
+  cv.setFont(FONT_BODY);
   cv.setTextColor(C_TEXT);
-  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
-  cv.drawString("Ready to pair", CX, 292);
-  cv.setFont(&lgfx::fonts::FreeSans18pt7b);
+  cv.drawString("Ready to pair", CX, 290);
   cv.setTextColor(C_DIM);
-  cv.drawString("Phone > Bluetooth >", CX, 344);
-  cv.setTextColor(C_ACCENT);
-  cv.drawString(BT_DEVICE_NAME, CX, 388);
+  cv.drawString("Phone > Bluetooth >", CX, 336);
+  cv.setTextColor(C_AMBER);
+  cv.drawString(BT_DEVICE_NAME, CX, 382);
   drawBattery();
   drawFaceDots();
 }
@@ -782,19 +790,19 @@ static void drawAudioFace() {
   for (int i = 0; i < BUTTON_COUNT; i++) {
     const MediaButton& b = BUTTONS[i];
     bool hi = (i == pressedButton) || (lit && i == litButton);
-    int fill = hi ? C_ACCENT : (b.icon == IC_PLAY ? C_PLAY_BG : C_BTN);
+    int fill = hi ? C_AMBER : (b.icon == IC_PLAY ? C_PLAY_BG : C_BTN);
     int side = b.r * 2, rad = b.r / 4;
     cv.fillRoundRect(b.x - b.r, b.y - b.r, side, side, rad, fill);
     if (b.icon == IC_PLAY && !hi) {
       cv.drawRoundRect(b.x - b.r, b.y - b.r, side, side, rad, C_PLAY);
       cv.drawRoundRect(b.x - b.r + 1, b.y - b.r + 1, side - 2, side - 2, rad, C_PLAY);
     }
-    drawIcon(b.icon, b.x, b.y, hi ? C_TEXT : (b.icon == IC_PLAY ? C_PLAY : C_TEXT));
+    drawIcon(b.icon, b.x, b.y, hi ? C_BG : (b.icon == IC_PLAY ? C_PLAY : C_TEXT));
   }
 
   // connection indicator
   cv.fillCircle(60, 420, 24, C_BTN);
-  drawBtRune(58, 420, 26, bleSecure ? C_ACCENT : C_WARN, 3);
+  drawBtRune(58, 420, 26, bleSecure ? C_AMBER : C_WARN, 3);
   drawBattery();
   drawFaceDots();
 }
@@ -1081,7 +1089,15 @@ static void handleTouch() {
     saveBrightness();
   } else if (abs(dx) > 100 && abs(dx) > abs(dy)) {
     switchFace(dx < 0 ? 1 : -1);
-  } else if (face == FACE_CLOCK && !held) {
+  } else if (abs(dy) > 100 && abs(dy) > abs(dx)) {
+    // Swipe up = brighter, swipe down = darker (10 % per swipe).
+    brightnessPct += (dy < 0) ? 10 : -10;
+    applyBrightness();
+    saveBrightness();
+    static char msg[24];
+    snprintf(msg, sizeof(msg), "Brightness %d%%", brightnessPct);
+    flash(msg, 800);
+  } else if (face == FACE_CLOCK && !held && abs(dx) < 30 && abs(dy) < 30) {
     // Tap on the clock: next song, back to the media page.
     face = FACE_AUDIO;
     if (bleConnected) {
