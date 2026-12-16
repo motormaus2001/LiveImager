@@ -123,9 +123,41 @@ enum : int {
   C_BG, C_RING, C_BTN, C_ACCENT, C_PLAY, C_TEXT, C_DIM, C_WARN,
   C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_SPARE1, C_SPARE2
 };
-static const uint32_t PALETTE[16] = {
+static uint32_t PALETTE[16] = {
     0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF6B4A,
     0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, 0xFFC107, 0x000000, 0x000000};
+
+// RGB565 (byte-swapped, as the panel expects) for each palette entry.
+static uint16_t palette565[16];
+
+static void setPaletteEntry(int i, uint32_t rgb) {
+  PALETTE[i] = rgb;
+  uint8_t r = rgb >> 16, g = rgb >> 8, b = rgb;
+  uint16_t v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+  palette565[i] = (v >> 8) | (v << 8);
+}
+
+// Send the 4-bit frame buffer to the panel. It is converted to 16-bit colour
+// here in strips, because the AMOLED driver cannot take 4-bit data directly.
+static constexpr int STRIP_ROWS = 16;
+static uint16_t stripBuf[W * STRIP_ROWS];
+
+static void pushFrame() {
+  const uint8_t* fb = (const uint8_t*)cv.getBuffer();
+  if (!fb) return;
+  lcd.startWrite();
+  for (int y = 0; y < H; y += STRIP_ROWS) {
+    const uint8_t* src = fb + (size_t)y * (W / 2);
+    uint16_t* dst = stripBuf;
+    for (int i = 0; i < W * STRIP_ROWS / 2; i++) {
+      uint8_t two = src[i];
+      *dst++ = palette565[two >> 4];    // first pixel: high nibble
+      *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
+    }
+    lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
+  }
+  lcd.endWrite();
+}
 
 // ---------------------------------------------------------------------------
 // Power chip (AXP2101) and battery
@@ -714,7 +746,7 @@ static void drawFlash() {
 static void drawPairingScreen() {
   float pulse = 0.5f + 0.5f * sinf(millis() / 300.0f);
   uint8_t b = 60 + (uint8_t)(150 * pulse);
-  cv.setPaletteColor(C_PULSE, b / 4, b / 2, b);
+  setPaletteEntry(C_PULSE, ((uint32_t)(b / 4) << 16) | ((uint32_t)(b / 2) << 8) | b);
   cv.fillArc(CX, CY, 239, 226, 0, 360, C_PULSE);
 
   cv.fillCircle(CX, 184, 64, C_PAIR_BG);
@@ -867,7 +899,7 @@ static void render() {
   if (face == FACE_AUDIO) drawAudioFace();
   else drawClockFace();
   drawFlash();
-  cv.pushSprite(0, 0);
+  pushFrame();
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,7 +1097,7 @@ void setup() {
   if (!cv.createSprite(W, H)) {
     Serial.println("Not enough memory for the frame buffer!");
   }
-  for (int i = 0; i < 16; i++) cv.setPaletteColor(i, PALETTE[i]);
+  for (int i = 0; i < 16; i++) setPaletteEntry(i, PALETTE[i]);
 
   // Time from the real-time clock, if it was set before.
   uint8_t d[7];
