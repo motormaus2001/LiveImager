@@ -1,0 +1,34 @@
+name: Build ESP32-C6 AMOLED firmware
+on:
+  push:
+    paths: ['esp32c6/**', '.github/workflows/esp32c6.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "NimBLE-Arduino" "LovyanGFX" "XPowersLib"
+          arduino-cli core list
+          arduino-cli lib list
+      - name: Build
+        run: |
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc,PartitionScheme=huge_app \
+            --export-binaries --output-dir out \
+            esp32c6/LiveImagerRemoteC6
+          ls -l out
+          cp out/LiveImagerRemoteC6.ino.merged.bin out/LiveImagerRemoteC6-full.bin
+      - uses: actions/upload-artifact@v5
+        with:
+          name: LiveImagerRemote-esp32c6-amoled
+          path: |
+            out/LiveImagerRemoteC6-full.bin
+            out/LiveImagerRemoteC6.ino.bin

@@ -1,0 +1,41 @@
+// ---------------------------------------------------------------------------
+//  Hardware configuration: Waveshare ESP32-C6-Touch-AMOLED-2.16
+//  480x480 AMOLED (CO5300, QSPI), CST9220 touch, AXP2101 power chip,
+//  PCF85063 real-time clock. Pins from Waveshare's official Arduino demo.
+// ---------------------------------------------------------------------------
+#pragma once
+
+// Name shown in the phone's Bluetooth list.
+#define BT_DEVICE_NAME "LiveImager Remote"
+
+// ---- Display (CO5300, QSPI) -----------------------------------------------
+#define PIN_LCD_CS   15
+#define PIN_LCD_SCLK 0
+#define PIN_LCD_D0   1
+#define PIN_LCD_D1   2
+#define PIN_LCD_D2   3
+#define PIN_LCD_D3   4
+#define LCD_BRIGHTNESS 200   // 0..255
+// Memory access control (picture orientation). Waveshare's demo uses 0x30.
+// Try 0x00, 0x60, 0xC0 or 0xA0 if the picture is turned or mirrored.
+#define LCD_MADCTL 0x30
+
+// ---- Shared I2C bus (power chip, touch, RTC) --------------------------------
+#define PIN_I2C_SDA 8
+#define PIN_I2C_SCL 7
+
+// ---- Touch (CST9220, I2C 0x5A) ---------------------------------------------
+#define PIN_TOUCH_RST 11
+#define PIN_TOUCH_INT 5
+// If touches land in the wrong place, change these (0 or 1).
+#define TOUCH_SWAP_XY  1
+#define TOUCH_INVERT_X 1
+#define TOUCH_INVERT_Y 0
+
+// ---- Side buttons ------------------------------------------------------------
+// "+/KEY" = Volume +, "BOOT/-" = Volume -, "PWR" (short press) = Play/Pause.
+#define PIN_BTN_PLUS  10   // set to -1 to disable
+#define PIN_BTN_MINUS 9    // BOOT button
+
+// Re-read the time from the phone this often while connected (ms).
+#define TIME_RESYNC_MS (60UL * 60UL * 1000UL)
