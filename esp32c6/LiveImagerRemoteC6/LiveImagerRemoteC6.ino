@@ -28,6 +28,7 @@
 #include <LovyanGFX.hpp>
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
+#include <Preferences.h>
 #include <math.h>
 #include <sys/time.h>
 #include <time.h>
@@ -295,6 +296,7 @@ static bool readTouch(int& x, int& y) {
 // Media buttons (HID Consumer Control usage codes)
 // ---------------------------------------------------------------------------
 
+// Square touch buttons: x, y = centre, r = half the side length.
 struct MediaButton {
   Icon icon;
   uint16_t usage;
@@ -304,18 +306,18 @@ struct MediaButton {
 };
 
 static const MediaButton BUTTONS[] = {
-    {IC_PLAY, 0x00CD, 240, 240, 92, false, "Play/Pause"},
-    {IC_PREV, 0x00B6, 76, 240, 64, false, "Previous"},
-    {IC_NEXT, 0x00B5, 404, 240, 64, false, "Next"},
-    {IC_VOLUP, 0x00E9, 240, 92, 44, true, "Volume +"},
-    {IC_VOLDN, 0x00EA, 240, 384, 44, true, "Volume -"},
-    {IC_MUTE, 0x00E2, 380, 372, 34, false, "Mute"},
+    {IC_PLAY, 0x00CD, 240, 220, 84, false, "Play/Pause"},
+    {IC_PREV, 0x00B6, 84, 220, 66, false, "Previous"},
+    {IC_NEXT, 0x00B5, 396, 220, 66, false, "Next"},
+    {IC_MUTE, 0x00E2, 240, 376, 48, false, "Mute"},
 };
 static const int BUTTON_COUNT = sizeof(BUTTONS) / sizeof(BUTTONS[0]);
 static const int BTN_PLAY_INDEX = 0;
 static const int BTN_NEXT_INDEX = 2;
-static const int BTN_VOLUP_INDEX = 3;
-static const int BTN_VOLDN_INDEX = 4;
+
+// Volume is only on the side buttons (not on screen).
+static constexpr uint16_t USAGE_VOLUP = 0x00E9;
+static constexpr uint16_t USAGE_VOLDN = 0x00EA;
 
 // Switch to the clock after this long without touches or button presses.
 static constexpr uint32_t IDLE_TO_CLOCK_MS = 10000;
@@ -339,7 +341,12 @@ static const uint8_t HID_REPORT_MAP[] = {
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-enum Face { FACE_AUDIO = 0, FACE_CLOCK = 1 };
+enum Face { FACE_AUDIO = 0, FACE_CLOCK = 1, FACE_BRIGHTNESS = 2, FACE_COUNT = 3 };
+
+// Screen brightness in percent (5..100), stored in flash.
+static Preferences prefs;
+static int brightnessPct = 80;
+static void applyBrightness();
 static Face face = FACE_AUDIO;
 static int pressedButton = -1;      // button under the finger
 static int litButton = -1;          // button flashing after a send
@@ -702,8 +709,8 @@ static void drawIcon(Icon ic, int x, int y, int col) {
 }
 
 static void drawFaceDots() {
-  for (int i = 0; i < 2; i++) {
-    int x = CX - 14 + i * 28, y = 452;
+  for (int i = 0; i < FACE_COUNT; i++) {
+    int x = CX - 28 + i * 28, y = 452;
     if (i == face) cv.fillCircle(x, y, 8, C_ACCENT);
     else cv.drawCircle(x, y, 8, C_DIM);
   }
@@ -771,24 +778,23 @@ static void drawAudioFace() {
     drawPairingScreen();
     return;
   }
-  cv.fillArc(CX, CY, 239, 232, 0, 360, C_RING);
-
   bool lit = millis() < litUntilMs;
   for (int i = 0; i < BUTTON_COUNT; i++) {
     const MediaButton& b = BUTTONS[i];
     bool hi = (i == pressedButton) || (lit && i == litButton);
     int fill = hi ? C_ACCENT : (b.icon == IC_PLAY ? C_PLAY_BG : C_BTN);
-    cv.fillCircle(b.x, b.y, b.r, fill);
-    if (b.icon == IC_PLAY) {
-      cv.drawCircle(b.x, b.y, b.r, C_PLAY);
-      cv.drawCircle(b.x, b.y, b.r - 1, C_PLAY);
+    int side = b.r * 2, rad = b.r / 4;
+    cv.fillRoundRect(b.x - b.r, b.y - b.r, side, side, rad, fill);
+    if (b.icon == IC_PLAY && !hi) {
+      cv.drawRoundRect(b.x - b.r, b.y - b.r, side, side, rad, C_PLAY);
+      cv.drawRoundRect(b.x - b.r + 1, b.y - b.r + 1, side - 2, side - 2, rad, C_PLAY);
     }
     drawIcon(b.icon, b.x, b.y, hi ? C_TEXT : (b.icon == IC_PLAY ? C_PLAY : C_TEXT));
   }
 
   // connection indicator
-  cv.fillCircle(112, 372, 26, C_BTN);
-  drawBtRune(110, 372, 28, bleSecure ? C_ACCENT : C_WARN, 3);
+  cv.fillCircle(60, 420, 24, C_BTN);
+  drawBtRune(58, 420, 26, bleSecure ? C_ACCENT : C_WARN, 3);
   drawBattery();
   drawFaceDots();
 }
@@ -894,10 +900,64 @@ static void drawClockFace() {
   drawFaceDots();
 }
 
+// Brightness face: big percent, slider, and - / + buttons.
+static constexpr int SLIDER_X = 60, SLIDER_W = 360, SLIDER_Y = 290, SLIDER_H = 28;
+static constexpr int BR_BTN_Y = 390, BR_BTN_R = 46;  // - at x=110, + at x=370
+static constexpr int BR_MINUS_X = 110, BR_PLUS_X = 370;
+enum { BR_NONE, BR_MINUS, BR_PLUS, BR_SLIDER };
+static int brPressed = BR_NONE;
+
+static void drawSun(int x, int y, int r, int col) {
+  cv.fillCircle(x, y, r, col);
+  for (int i = 0; i < 8; i++) {
+    float a = i * 45 * DEG_TO_RAD;
+    cv.fillCircle(x + cosf(a) * (r + 14), y + sinf(a) * (r + 14), 4, col);
+  }
+}
+
+static void drawBrightnessFace() {
+  drawBattery();
+  cv.setTextDatum(lgfx::textdatum::middle_center);
+  cv.setTextSize(1);
+  drawSun(CX, 90, 18, C_AMBER);
+
+  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  cv.setTextColor(C_DIM);
+  cv.drawString("Brightness", CX, 152);
+
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d%%", brightnessPct);
+  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
+  cv.setTextSize(1.5f);
+  cv.setTextColor(C_TEXT);
+  cv.drawString(buf, CX, 222);
+  cv.setTextSize(1);
+
+  // slider
+  int fillW = SLIDER_W * brightnessPct / 100;
+  cv.fillRoundRect(SLIDER_X, SLIDER_Y - SLIDER_H / 2, SLIDER_W, SLIDER_H, SLIDER_H / 2, C_BTN);
+  cv.fillRoundRect(SLIDER_X, SLIDER_Y - SLIDER_H / 2, max(fillW, SLIDER_H), SLIDER_H,
+                   SLIDER_H / 2, C_ACCENT);
+  cv.fillCircle(SLIDER_X + fillW, SLIDER_Y, brPressed == BR_SLIDER ? 26 : 22, C_TEXT);
+
+  // - and + buttons
+  const int xs[2] = {BR_MINUS_X, BR_PLUS_X};
+  for (int i = 0; i < 2; i++) {
+    bool hi = brPressed == (i == 0 ? BR_MINUS : BR_PLUS);
+    int x = xs[i];
+    cv.fillRoundRect(x - BR_BTN_R, BR_BTN_Y - BR_BTN_R, BR_BTN_R * 2, BR_BTN_R * 2, 14,
+                     hi ? C_ACCENT : C_BTN);
+    cv.fillRect(x - 20, BR_BTN_Y - 3, 40, 7, C_TEXT);
+    if (i == 1) cv.fillRect(x - 3, BR_BTN_Y - 20, 7, 40, C_TEXT);
+  }
+  drawFaceDots();
+}
+
 static void render() {
   cv.fillScreen(C_BG);
   if (face == FACE_AUDIO) drawAudioFace();
-  else drawClockFace();
+  else if (face == FACE_CLOCK) drawClockFace();
+  else drawBrightnessFace();
   drawFlash();
   pushFrame();
 }
@@ -907,17 +967,45 @@ static void render() {
 // ---------------------------------------------------------------------------
 static uint32_t lastActivityMs = 0;
 
-static void switchFace() {
-  face = (face == FACE_AUDIO) ? FACE_CLOCK : FACE_AUDIO;
+// Swipe left = next face, swipe right = previous face (Audio, Clock, Brightness).
+static void switchFace(int dir) {
+  face = (Face)(((int)face + dir + FACE_COUNT) % FACE_COUNT);
 }
 
 static int hitButton(int x, int y) {
   for (int i = 0; i < BUTTON_COUNT; i++) {
-    int dx = x - BUTTONS[i].x, dy = y - BUTTONS[i].y;
-    int r = BUTTONS[i].r + 16;  // a bit of slack for fingers
-    if (dx * dx + dy * dy <= r * r) return i;
+    int r = BUTTONS[i].r + 10;  // a bit of slack for fingers
+    if (abs(x - BUTTONS[i].x) <= r && abs(y - BUTTONS[i].y) <= r) return i;
   }
   return -1;
+}
+
+static void applyBrightness() {
+  brightnessPct = constrain(brightnessPct, 5, 100);
+  lcd.setBrightness((uint8_t)(brightnessPct * 255 / 100));
+}
+
+static void saveBrightness() {
+  prefs.putUChar("bright", (uint8_t)brightnessPct);
+}
+
+static int hitBrightness(int x, int y) {
+  if (abs(y - SLIDER_Y) <= 40 && x >= SLIDER_X - 30 && x <= SLIDER_X + SLIDER_W + 30)
+    return BR_SLIDER;
+  if (abs(y - BR_BTN_Y) <= BR_BTN_R + 10) {
+    if (abs(x - BR_MINUS_X) <= BR_BTN_R + 10) return BR_MINUS;
+    if (abs(x - BR_PLUS_X) <= BR_BTN_R + 10) return BR_PLUS;
+  }
+  return BR_NONE;
+}
+
+static void sliderTo(int x) {
+  int pct = (x - SLIDER_X) * 100 / SLIDER_W;
+  pct = constrain(pct, 5, 100);
+  if (pct != brightnessPct) {
+    brightnessPct = pct;
+    applyBrightness();
+  }
 }
 
 static void pressButtonVisual(int index, uint32_t ms) {
@@ -947,10 +1035,16 @@ static void handleTouch() {
       sy = ly = y;
       downAt = now;
       pressedButton = (face == FACE_AUDIO && bleConnected) ? hitButton(x, y) : -1;
+      brPressed = (face == FACE_BRIGHTNESS) ? hitBrightness(x, y) : BR_NONE;
+      if (brPressed == BR_SLIDER) sliderTo(x);
     } else {
       lx = x;
       ly = y;
-      if (abs(lx - sx) > 50 || abs(ly - sy) > 50) pressedButton = -1;  // swiping
+      if (abs(lx - sx) > 50 || abs(ly - sy) > 50) {  // swiping
+        pressedButton = -1;
+        if (brPressed != BR_SLIDER) brPressed = BR_NONE;
+      }
+      if (brPressed == BR_SLIDER) sliderTo(x);
     }
 
     // hold: repeat volume, or re-sync time on the clock face
@@ -979,8 +1073,14 @@ static void handleTouch() {
   down = false;
   int dx = lx - sx, dy = ly - sy;
 
-  if (abs(dx) > 100 && abs(dx) > abs(dy)) {
-    switchFace();
+  if (brPressed == BR_SLIDER) {
+    saveBrightness();  // finished dragging
+  } else if (brPressed == BR_MINUS || brPressed == BR_PLUS) {
+    brightnessPct += (brPressed == BR_PLUS) ? 10 : -10;
+    applyBrightness();
+    saveBrightness();
+  } else if (abs(dx) > 100 && abs(dx) > abs(dy)) {
+    switchFace(dx < 0 ? 1 : -1);
   } else if (face == FACE_CLOCK && !held) {
     // Tap on the clock: next song, back to the media page.
     face = FACE_AUDIO;
@@ -993,12 +1093,14 @@ static void handleTouch() {
     pressButtonVisual(pressedButton, 200);
   }
   pressedButton = -1;
+  brPressed = BR_NONE;
 }
 
 // Side buttons: press = one step, hold = repeat.
 struct SideButton {
   int pin;
-  int mediaIndex;
+  uint16_t usage;
+  const char* name;
   bool down = false;
   uint32_t changedAt = 0, lastRepeat = 0;
 
@@ -1025,14 +1127,13 @@ struct SideButton {
       flash("Not connected");
       return;
     }
-    sendMediaKey(BUTTONS[mediaIndex].usage);
-    pressButtonVisual(mediaIndex, 200);
-    if (face == FACE_CLOCK) flash(BUTTONS[mediaIndex].name, 600);
+    sendMediaKey(usage);
+    flash(name, 600);
   }
 };
 
-static SideButton btnPlus{PIN_BTN_PLUS, BTN_VOLUP_INDEX};
-static SideButton btnMinus{PIN_BTN_MINUS, BTN_VOLDN_INDEX};
+static SideButton btnPlus{PIN_BTN_PLUS, USAGE_VOLUP, "Volume +"};
+static SideButton btnMinus{PIN_BTN_MINUS, USAGE_VOLDN, "Volume -"};
 
 static void pollPowerKey() {
   static uint32_t last = 0;
@@ -1090,7 +1191,9 @@ void setup() {
 
   lcd.init();
   lcd.setRotation(0);
-  lcd.setBrightness(LCD_BRIGHTNESS);
+  prefs.begin("remote", false);
+  brightnessPct = prefs.getUChar("bright", LCD_BRIGHTNESS * 100 / 255);
+  applyBrightness();
   lcd.fillScreen(0);
 
   cv.setColorDepth(lgfx::palette_4bit);
@@ -1136,7 +1239,7 @@ void loop() {
       hid->setBatteryLevel(batteryPercent, bleConnected);
   }
 
-  if (face == FACE_AUDIO && millis() - lastActivityMs > IDLE_TO_CLOCK_MS) {
+  if (face != FACE_CLOCK && millis() - lastActivityMs > IDLE_TO_CLOCK_MS) {
     face = FACE_CLOCK;
   }
 

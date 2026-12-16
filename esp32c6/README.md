@@ -5,9 +5,10 @@ Firmware for the Waveshare **ESP32-C6-Touch-AMOLED-2.16**: an ESP32-C6 with a 2.
 It works like the earlier ESP32-C3 version, adapted to this board:
 
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
-* **Audio face:** touch buttons for Play/Pause (middle), Previous and Next (left and right), Volume + and − (top and bottom) and Mute.
+* **Audio face:** square touch buttons for Previous, Play/Pause and Next, with Mute below. Volume is on the side buttons.
 * **Clock face:** weekday, large date, the song title scrolling in the middle, and the large time. The seconds run as a blue arc around the edge.
-* After 10 s without activity it switches to the clock. **Tap** the clock to skip to the next song and go back to the media page. **Swipe** left or right to change face. Long-press the clock to re-read the time.
+* After 10 s without activity it switches to the clock. **Tap** the clock to skip to the next song and go back to the media page. **Swipe** left or right to move between the three faces: Audio, Clock and Brightness. Long-press the clock to re-read the time.
+* **Brightness face:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause. Hold + or − to repeat.
 * **Battery:** the charge level is shown at the top and sent to the phone as the Bluetooth battery level.
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app.
@@ -38,4 +39,4 @@ All settings are in [`LiveImagerRemoteC6/config.h`](LiveImagerRemoteC6/config.h)
 | Picture turned or mirrored | `LCD_MADCTL`: try `0x00`, `0x60`, `0xC0`, `0xA0` |
 | Touches land in the wrong place | `TOUCH_SWAP_XY`, `TOUCH_INVERT_X`, `TOUCH_INVERT_Y` |
 | + button does nothing | `PIN_BTN_PLUS` (default GPIO10) |
-| Too bright or too dark | `LCD_BRIGHTNESS` (0–255) |
+| Default brightness on first start | `LCD_BRIGHTNESS` (0–255) |
