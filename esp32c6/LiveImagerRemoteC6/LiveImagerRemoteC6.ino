@@ -32,6 +32,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include "config.h"
+#include "ui_types.h"
 
 #if !defined(LGFX_USE_QSPI)
 #error "This sketch needs QSPI support (ESP32 Arduino core 3.x)."
@@ -261,7 +262,6 @@ static bool readTouch(int& x, int& y) {
 // ---------------------------------------------------------------------------
 // Media buttons (HID Consumer Control usage codes)
 // ---------------------------------------------------------------------------
-enum Icon { IC_PLAY, IC_PREV, IC_NEXT, IC_VOLUP, IC_VOLDN, IC_MUTE };
 
 struct MediaButton {
   Icon icon;
