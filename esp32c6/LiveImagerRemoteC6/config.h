@@ -39,3 +39,12 @@
 
 // Re-read the time from the phone this often while connected (ms).
 #define TIME_RESYNC_MS (60UL * 60UL * 1000UL)
+
+// ---- Sleep -------------------------------------------------------------------
+// Go to sleep after this long without a Bluetooth connection (ms).
+// Touching the screen or pressing a button starts the time again.
+#define SLEEP_AFTER_MS (60UL * 1000UL)
+// 0 = never sleep
+// 1 = switch off completely (lowest power); a short press of PWR wakes it
+// 2 = light sleep (screen and Bluetooth off); +/KEY or BOOT wakes it
+#define SLEEP_MODE 1

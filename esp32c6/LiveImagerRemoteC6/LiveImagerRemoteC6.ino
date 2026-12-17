@@ -17,6 +17,10 @@
  *  The ESP32-C6 has Bluetooth LE only (no Classic Bluetooth / A2DP), so the
  *  remote controls the phone's player; it does not stream audio itself.
  *
+ *  - Notifications from the iPhone (Apple Notification Center Service)
+ *    are shown like on an Apple Watch; calls can be accepted or declined.
+ *  - Sleeps after 1 min without a Bluetooth connection (see config.h).
+ *
  *  Song title: iPhone via Apple Media Service (automatic). Android/apps:
  *  write UTF-8 text to characteristic 7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10.
  *  Serial (115200): "T 2026-12-05 18:30:00" sets the clock by hand.
@@ -33,6 +37,8 @@
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 #include <Preferences.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include <math.h>
 #include <sys/time.h>
 #include <time.h>
@@ -126,7 +132,7 @@ static LGFX_Sprite cv(&lcd);  // 480x480 frame buffer, 4-bit palette (113 KB)
 // Palette (16 colours). Drawing uses these index numbers.
 enum : int {
   C_BG, C_RING, C_BTN, C_ACCENT, C_PLAY, C_TEXT, C_DIM, C_WARN,
-  C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_AMBER_BG, C_SPARE2
+  C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_AMBER_BG, C_APP
 };
 static uint32_t PALETTE[16] = {
     0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF6B4A,
@@ -195,6 +201,8 @@ static void setupPower() {
   pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
   pmu.clearIrqStatus();
   pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+  // A short press of PWR switches the board on again after sleep.
+  pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);
 
   // Display reset: switch its supply (ALDO3) off and on again.
   pmu.enableALDO3();
@@ -389,6 +397,36 @@ static const char* AMS_ENTITY_UPDATE = "2F7CABCE-808D-411F-9A0C-BB92BA96C102";
 static const char* NOWPLAYING_SERVICE = "7F1E0001-5A7C-4B8E-9F3D-2C6A1B0E4D10";
 static const char* NOWPLAYING_TITLE = "7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10";
 
+// Apple Notification Center Service (ANCS): iPhone notifications.
+static const char* ANCS_SERVICE = "7905F431-B5CE-4E99-A40F-4B1E122D00D0";
+static const char* ANCS_NOTIF_SOURCE = "9FBF120D-6301-42D9-8C58-25E699A21DBD";
+static const char* ANCS_CONTROL_POINT = "69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9";
+static const char* ANCS_DATA_SOURCE = "22EAC6E9-24D6-4BB5-BE44-B36ACE7C7BFB";
+// Android / apps: write "App\nTitle\nMessage" (UTF-8) to show a notification.
+static const char* NOWPLAYING_NOTIFY = "7F1E0003-5A7C-4B8E-9F3D-2C6A1B0E4D10";
+
+struct PhoneNotification {
+  uint32_t uid;
+  uint8_t category;  // ANCS category, 1 = incoming call
+  char app[32];
+  char title[64];
+  char message[220];
+};
+static portMUX_TYPE notifMux = portMUX_INITIALIZER_UNLOCKED;
+static PhoneNotification incoming;          // filled by the BLE task
+static volatile bool incomingReady = false;
+static volatile bool ancsRemoved = false;   // phone removed a notification
+static volatile uint32_t ancsRemovedUid = 0;
+static NimBLERemoteCharacteristic* ancsControl = nullptr;
+
+// Notification on screen (Apple Watch style)
+static PhoneNotification shown;
+static bool notifVisible = false;
+static uint32_t notifShownAt = 0;
+static char notifLines[4][76];
+static int notifLineCount = 0;
+static char notifTitle[76];
+
 static const char* flashText = nullptr;
 static uint32_t flashUntilMs = 0;
 
@@ -506,6 +544,177 @@ class NowPlayingCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+// ---- Notifications --------------------------------------------------------
+static constexpr int ANCS_QUEUE = 8;
+static uint32_t ancsQueueUid[ANCS_QUEUE];
+static uint8_t ancsQueueCat[ANCS_QUEUE];
+static volatile uint8_t ancsHead = 0, ancsTail = 0;
+static volatile bool ancsBusy = false;  // waiting for an attribute reply
+static uint32_t ancsRequestAt = 0;
+static uint8_t dsBuf[600];  // Data Source reply, may come in several parts
+static size_t dsLen = 0;
+static uint32_t dsUid = 0;
+static uint8_t dsCat = 0;
+
+// Turn an app's bundle ID into the name the Watch would show.
+static void appNameFromBundle(const char* id, uint8_t cat, char* out, size_t n) {
+  static const char* const MAP[][2] = {
+      {"com.apple.MobileSMS", "Messages"}, {"com.apple.mobilephone", "Phone"},
+      {"com.apple.mobilemail", "Mail"}, {"com.apple.mobilecal", "Calendar"},
+      {"com.apple.reminders", "Reminders"}, {"com.apple.facetime", "FaceTime"},
+      {"com.apple.mobiletimer", "Clock"}, {"com.apple.Health", "Health"},
+      {"com.apple.news", "News"}, {"com.apple.Home", "Home"},
+      {"com.apple.findmy", "Find My"}, {"com.apple.shortcuts", "Shortcuts"},
+      {"net.whatsapp.WhatsApp", "WhatsApp"}, {"ph.telegra.Telegraph", "Telegram"},
+      {"org.whispersystems.signal", "Signal"}, {"com.facebook.Messenger", "Messenger"},
+      {"com.facebook.Facebook", "Facebook"}, {"com.burbn.instagram", "Instagram"},
+      {"com.atebits.Tweetie2", "X"}, {"com.google.Gmail", "Gmail"},
+      {"com.microsoft.Office.Outlook", "Outlook"}, {"com.microsoft.skype.teams", "Teams"},
+      {"com.tinyspeck.chatlyio", "Slack"}, {"com.hammerandchisel.discord", "Discord"},
+      {"com.spotify.client", "Spotify"}, {"com.google.ios.youtube", "YouTube"},
+  };
+  for (auto& m : MAP)
+    if (strcasecmp(id, m[0]) == 0) { strlcpy(out, m[1], n); return; }
+  const char* last = strrchr(id, '.');
+  last = last ? last + 1 : id;
+  if (*last) {
+    strlcpy(out, last, n);
+    if (out[0] >= 'a' && out[0] <= 'z') out[0] -= 32;
+    return;
+  }
+  static const char* const CAT[] = {"Notification", "Phone", "Missed Call", "Voicemail",
+                                    "Social", "Calendar", "Mail", "News", "Fitness",
+                                    "Finance", "Location", "Entertainment"};
+  strlcpy(out, cat < 12 ? CAT[cat] : CAT[0], n);
+}
+
+// Notification Source: [EventID, Flags, Category, Count, UID(4)]
+static void onAncsNotificationSource(NimBLERemoteCharacteristic*, uint8_t* d, size_t len, bool) {
+  if (len < 8) return;
+  uint8_t event = d[0], flags = d[1], cat = d[2];
+  uint32_t uid = d[4] | (d[5] << 8) | (d[6] << 16) | ((uint32_t)d[7] << 24);
+  taskENTER_CRITICAL(&notifMux);
+  if (event == 0 && !(flags & 0x04)) {  // added, and not an old one (PreExisting)
+    uint8_t next = (ancsHead + 1) % ANCS_QUEUE;
+    if (next != ancsTail) {
+      ancsQueueUid[ancsHead] = uid;
+      ancsQueueCat[ancsHead] = cat;
+      ancsHead = next;
+    }
+  } else if (event == 2) {  // removed (e.g. call answered or read on the phone)
+    ancsRemovedUid = uid;
+    ancsRemoved = true;
+  }
+  taskEXIT_CRITICAL(&notifMux);
+}
+
+// Data Source: [0, UID(4), {AttrID, Len(2), Data}...]
+static void onAncsDataSource(NimBLERemoteCharacteristic*, uint8_t* d, size_t len, bool) {
+  if (dsLen + len > sizeof(dsBuf)) {
+    dsLen = 0;
+    ancsBusy = false;
+    return;
+  }
+  memcpy(dsBuf + dsLen, d, len);
+  dsLen += len;
+  if (dsLen < 5 || dsBuf[0] != 0) return;
+
+  const uint8_t* val[4] = {};
+  uint16_t vlen[4] = {};
+  int found = 0;
+  size_t p = 5;
+  while (p + 3 <= dsLen) {
+    uint8_t id = dsBuf[p];
+    uint16_t l = dsBuf[p + 1] | (dsBuf[p + 2] << 8);
+    if (p + 3 + l > dsLen) return;  // rest still coming
+    if (id < 4) { val[id] = dsBuf + p + 3; vlen[id] = l; }
+    p += 3 + l;
+    found++;
+  }
+  if (found < 3) return;
+
+  char bundle[64] = "";
+  if (val[0]) {
+    size_t l = vlen[0] < sizeof(bundle) - 1 ? vlen[0] : sizeof(bundle) - 1;
+    memcpy(bundle, val[0], l);
+    bundle[l] = 0;
+  }
+  taskENTER_CRITICAL(&notifMux);
+  incoming.uid = dsUid;
+  incoming.category = dsCat;
+  taskEXIT_CRITICAL(&notifMux);
+  appNameFromBundle(bundle, dsCat, incoming.app, sizeof(incoming.app));
+  toDisplayText(val[1] ? val[1] : (const uint8_t*)"", vlen[1], incoming.title, sizeof(incoming.title));
+  toDisplayText(val[3] ? val[3] : (const uint8_t*)"", vlen[3], incoming.message, sizeof(incoming.message));
+  incomingReady = true;
+  dsLen = 0;
+  ancsBusy = false;
+}
+
+// Runs in loop(): ask the phone for the text of the next new notification.
+static void ancsService() {
+  if (!ancsControl || !bleConnected) return;
+  if (ancsBusy && millis() - ancsRequestAt < 3000) return;
+  if (incomingReady) return;  // let loop() show the previous one first
+  uint32_t uid;
+  uint8_t cat;
+  taskENTER_CRITICAL(&notifMux);
+  bool any = ancsTail != ancsHead;
+  if (any) {
+    uid = ancsQueueUid[ancsTail];
+    cat = ancsQueueCat[ancsTail];
+    ancsTail = (ancsTail + 1) % ANCS_QUEUE;
+  }
+  taskEXIT_CRITICAL(&notifMux);
+  if (!any) return;
+
+  dsLen = 0;
+  dsUid = uid;
+  dsCat = cat;
+  ancsBusy = true;
+  ancsRequestAt = millis();
+  // Get Notification Attributes: AppIdentifier, Title (max 64), Message (max 200)
+  uint8_t cmd[] = {0, (uint8_t)uid, (uint8_t)(uid >> 8), (uint8_t)(uid >> 16),
+                   (uint8_t)(uid >> 24), 0, 1, 64, 0, 3, 200, 0};
+  if (!ancsControl->writeValue(cmd, sizeof(cmd), true)) ancsBusy = false;
+}
+
+// Answer (positive) or decline (negative) a notification, e.g. a call.
+static void ancsAction(uint32_t uid, bool positive) {
+  if (!ancsControl || !bleConnected) return;
+  uint8_t cmd[] = {2, (uint8_t)uid, (uint8_t)(uid >> 8), (uint8_t)(uid >> 16),
+                   (uint8_t)(uid >> 24), (uint8_t)(positive ? 0 : 1)};
+  ancsControl->writeValue(cmd, sizeof(cmd), true);
+}
+
+// Android / app: "App\nTitle\nMessage"
+class NotifyCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo&) override {
+    NimBLEAttValue v = c->getValue();
+    const uint8_t* d = v.data();
+    size_t len = v.size(), start[3] = {0, len, len}, end[3] = {len, len, len};
+    int part = 0;
+    for (size_t i = 0; i < len && part < 2; i++)
+      if (d[i] == '\n') { end[part] = i; start[++part] = i + 1; }
+    if (part >= 1) end[part] = len;
+    char* dst[3] = {incoming.app, incoming.title, incoming.message};
+    size_t sz[3] = {sizeof(incoming.app), sizeof(incoming.title), sizeof(incoming.message)};
+    if (part == 0) {  // only one line: that is the message
+      strlcpy(incoming.app, "Notification", sizeof(incoming.app));
+      incoming.title[0] = 0;
+      toDisplayText(d, len, incoming.message, sizeof(incoming.message));
+    } else {
+      for (int k = 0; k < 3; k++) {
+        if (k > part) { dst[k][0] = 0; continue; }
+        toDisplayText(d + start[k], end[k] - start[k], dst[k], sz[k]);
+      }
+    }
+    incoming.uid = 0;
+    incoming.category = 0;
+    incomingReady = true;
+  }
+};
+
 static bool phoneServicesDone = false;
 
 // Runs once per connection, in loop(): find the phone's time and media services.
@@ -535,6 +744,22 @@ static void discoverPhoneServices() {
   } else {
     Serial.println("Phone has no Apple Media Service (normal for Android).");
   }
+
+  NimBLERemoteService* ancs = client->getService(NimBLEUUID(ANCS_SERVICE));
+  if (ancs) {
+    NimBLERemoteCharacteristic* src = ancs->getCharacteristic(NimBLEUUID(ANCS_NOTIF_SOURCE));
+    NimBLERemoteCharacteristic* data = ancs->getCharacteristic(NimBLEUUID(ANCS_DATA_SOURCE));
+    ancsControl = ancs->getCharacteristic(NimBLEUUID(ANCS_CONTROL_POINT));
+    // Data Source first, so no reply is lost.
+    if (src && data && ancsControl && data->subscribe(true, onAncsDataSource) &&
+        src->subscribe(true, onAncsNotificationSource)) {
+      Serial.println("Apple Notification Center Service: subscribed");
+    } else {
+      ancsControl = nullptr;
+    }
+  } else {
+    Serial.println("Phone has no Apple Notification Center Service.");
+  }
 }
 
 // Runs in loop(): GATT client calls block, so never call them from callbacks.
@@ -557,6 +782,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     bleSecure = false;
     bleConnHandle = info.getConnHandle();
     remoteCtsChr = nullptr;
+    ancsControl = nullptr;
     phoneServicesDone = false;
     Serial.printf("Connected: %s\n", info.getAddress().toString().c_str());
     NimBLEDevice::startSecurity(info.getConnHandle());
@@ -569,6 +795,9 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     remoteCtsChr = nullptr;
     timeSyncPending = false;
     phoneServicesDone = false;
+    ancsControl = nullptr;
+    ancsBusy = false;
+    ancsHead = ancsTail = 0;
     setTrack("", "");
     Serial.printf("Disconnected (reason %d), advertising again\n", reason);
   }
@@ -620,23 +849,30 @@ static void setupBle() {
   NimBLECharacteristic* npTitle = np->createCharacteristic(
       NimBLEUUID(NOWPLAYING_TITLE), NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
   npTitle->setCallbacks(new NowPlayingCallbacks());
+  NimBLECharacteristic* npNotify = np->createCharacteristic(
+      NimBLEUUID(NOWPLAYING_NOTIFY), NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR);
+  npNotify->setCallbacks(new NotifyCallbacks());
 
-  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-  adv->setName(BT_DEVICE_NAME);
-  adv->setAppearance(HID_KEYBOARD);
-  adv->addServiceUUID(hid->getHidService()->getUUID());
-  // Scan response: ask iPhones to offer the Apple Media Service
+  // Advertising: the full packet is 31 bytes, so the iPhone requests for the
+  // notification service (ANCS) and media service (AMS) are split up
   // (service solicitation, AD type 0x15, 128-bit UUID little-endian).
-  {
-    NimBLEUUID ams(AMS_SERVICE);
-    const uint8_t* u = ams.getValue();
+  auto solicit = [](NimBLEAdvertisementData& d, const char* uuid) {
+    NimBLEUUID u(uuid);
     uint8_t ad[18] = {17, 0x15};
-    memcpy(ad + 2, u, 16);
-    NimBLEAdvertisementData sr;
-    sr.addData(ad, sizeof(ad));
-    adv->enableScanResponse(true);
-    adv->setScanResponseData(sr);
-  }
+    memcpy(ad + 2, u.getValue(), 16);
+    d.addData(ad, sizeof(ad));
+  };
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  NimBLEAdvertisementData advData, scanData;
+  advData.setFlags(0x06);  // general discoverable, no Classic BT
+  advData.setAppearance(HID_KEYBOARD);
+  advData.addServiceUUID(hid->getHidService()->getUUID());
+  solicit(advData, ANCS_SERVICE);
+  solicit(scanData, AMS_SERVICE);
+  scanData.setShortName("LiveImager");  // full name is read after connecting
+  adv->enableScanResponse(true);
+  adv->setScanResponseData(scanData);
+  adv->setAdvertisementData(advData);
   adv->start();
   Serial.println("Advertising as \"" BT_DEVICE_NAME "\"");
 }
@@ -758,6 +994,143 @@ static void drawFlash() {
   cv.setTextColor(C_TEXT);
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.drawString(flashText, CX, CY);
+}
+
+// ---------------------------------------------------------------------------
+// Notification screen, like an Apple Watch: app icon and name, title,
+// message and a Dismiss button (calls: Decline / Accept).
+// ---------------------------------------------------------------------------
+static constexpr uint32_t NOTIF_SHOW_MS = 20000;
+static constexpr uint32_t CALL_SHOW_MS = 60000;
+static constexpr int NOTIF_BTN_Y = 404, NOTIF_BTN_H = 60;
+
+// Break text into lines that fit maxW with the current font. The last line
+// ends in "..." if the text is longer.
+static int wrapText(const char* s, char out[][76], int maxLines, int maxW) {
+  int n = 0;
+  char buf[76];
+  while (*s && n < maxLines) {
+    while (*s == ' ') s++;
+    if (!*s) break;
+    int len = strlen(s), fit = 0, brk = 0;
+    for (int i = 1; i <= len && i < 72; i++) {
+      memcpy(buf, s, i);
+      buf[i] = 0;
+      if (cv.textWidth(buf) > maxW) break;
+      fit = i;
+      if (s[i] == ' ' || s[i] == 0) brk = i;
+    }
+    int take = (fit == len) ? fit : (brk > 0 ? brk : fit);
+    if (take < 1) take = 1;
+    memcpy(out[n], s, take);
+    out[n][take] = 0;
+    s += take;
+    n++;
+  }
+  while (*s == ' ') s++;
+  if (*s && n > 0) {  // text cut off
+    char* last = out[n - 1];
+    for (;;) {
+      snprintf(buf, sizeof(buf), "%s...", last);
+      if (cv.textWidth(buf) <= maxW || !last[0]) break;
+      last[strlen(last) - 1] = 0;
+    }
+    strlcpy(last, buf, 76);
+  }
+  return n;
+}
+
+static uint32_t appColour(const char* app) {
+  static const char* const GREEN[] = {"Messages", "Phone", "FaceTime", "WhatsApp", "Spotify"};
+  static const char* const BLUE[] = {"Mail", "Telegram", "Messenger", "Signal", "Facebook",
+                                     "Outlook", "Teams", "Discord", "Calendar"};
+  static const char* const RED[] = {"Instagram", "News", "YouTube", "Gmail", "Missed Call"};
+  for (auto a : GREEN) if (!strcmp(app, a)) return 0x34C759;
+  for (auto a : BLUE) if (!strcmp(app, a)) return 0x0A84FF;
+  for (auto a : RED) if (!strcmp(app, a)) return 0xFF375F;
+  return 0xFFC107;  // amber
+}
+
+static bool notifIsCall() { return shown.category == 1 && shown.uid != 0; }
+
+// Runs in loop(): show a new notification and hide old ones.
+static void updateNotification() {
+  if (incomingReady) {
+    taskENTER_CRITICAL(&notifMux);
+    memcpy(&shown, &incoming, sizeof(shown));
+    taskEXIT_CRITICAL(&notifMux);
+    incomingReady = false;
+    if (!shown.title[0] && !shown.message[0]) return;
+    setPaletteEntry(C_APP, appColour(shown.app));
+    cv.setTextSize(1);
+    cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+    char t[1][76];
+    notifTitle[0] = 0;
+    if (wrapText(shown.title[0] ? shown.title : shown.app, t, 1, 392)) strlcpy(notifTitle, t[0], sizeof(notifTitle));
+    cv.setFont(FONT_BODY);
+    notifLineCount = wrapText(notifIsCall() ? "Incoming call" : shown.message, notifLines, 4, 392);
+    notifVisible = true;
+    notifShownAt = millis();
+    lastActivityMs = millis();
+    Serial.printf("Notification: %s | %s | %s\n", shown.app, shown.title, shown.message);
+  }
+  if (ancsRemoved) {
+    ancsRemoved = false;
+    if (notifVisible && shown.uid != 0 && shown.uid == ancsRemovedUid) notifVisible = false;
+  }
+  if (notifVisible &&
+      millis() - notifShownAt > (notifIsCall() ? CALL_SHOW_MS : NOTIF_SHOW_MS))
+    notifVisible = false;
+}
+
+static void drawNotification() {
+  cv.setTextSize(1);
+  // App icon (round, app colour, first letter) and app name
+  cv.fillCircle(CX, 62, 38, C_APP);
+  char letter[2] = {shown.app[0] ? shown.app[0] : '!', 0};
+  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  cv.setTextDatum(lgfx::textdatum::middle_center);
+  cv.setTextColor(C_BG);
+  cv.drawString(letter, CX, 62);
+  cv.setFont(&lgfx::fonts::FreeSansBold12pt7b);
+  cv.setTextColor(C_APP);
+  cv.drawString(shown.app, CX, 124);
+
+  // Card with title and message
+  cv.fillRoundRect(20, 150, 440, 240, 28, C_BTN);
+  cv.setTextDatum(lgfx::textdatum::middle_left);
+  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  cv.setTextColor(C_AMBER);
+  cv.drawString(notifTitle, 44, 188);
+  cv.setFont(FONT_BODY);
+  cv.setTextColor(C_TEXT);
+  for (int i = 0; i < notifLineCount; i++) cv.drawString(notifLines[i], 44, 232 + i * 40);
+
+  // Buttons
+  cv.setTextDatum(lgfx::textdatum::middle_center);
+  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  int by = NOTIF_BTN_Y + NOTIF_BTN_H / 2;
+  if (notifIsCall()) {
+    cv.fillRoundRect(28, NOTIF_BTN_Y, 200, NOTIF_BTN_H, 30, C_WARN);
+    cv.fillRoundRect(252, NOTIF_BTN_Y, 200, NOTIF_BTN_H, 30, C_PLAY);
+    cv.setTextColor(C_TEXT);
+    cv.drawString("Decline", 128, by);
+    cv.drawString("Accept", 352, by);
+  } else {
+    cv.fillRoundRect(110, NOTIF_BTN_Y, 260, NOTIF_BTN_H, 30, C_BTN);
+    cv.setTextColor(C_TEXT);
+    cv.drawString("Dismiss", CX, by);
+  }
+}
+
+// Tap while a notification is shown.
+static void notificationTap(int x, int y) {
+  if (notifIsCall() && y >= NOTIF_BTN_Y - 16) {
+    bool accept = x >= CX;
+    ancsAction(shown.uid, accept);
+    flash(accept ? "Call accepted" : "Call declined", 900);
+  }
+  notifVisible = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -959,7 +1332,8 @@ static void drawBrightnessFace() {
 
 static void render() {
   cv.fillScreen(C_BG);
-  if (face == FACE_AUDIO) drawAudioFace();
+  if (notifVisible) drawNotification();
+  else if (face == FACE_AUDIO) drawAudioFace();
   else if (face == FACE_CLOCK) drawClockFace();
   else drawBrightnessFace();
   drawFlash();
@@ -1055,8 +1429,8 @@ static void handleTouch() {
       turn = 0;
       pathLen = 0;
       downAt = now;
-      pressedButton = (face == FACE_AUDIO && bleConnected) ? hitButton(x, y) : -1;
-      brPressed = (face == FACE_BRIGHTNESS) ? hitBrightness(x, y) : BR_NONE;
+      pressedButton = (!notifVisible && face == FACE_AUDIO && bleConnected) ? hitButton(x, y) : -1;
+      brPressed = (!notifVisible && face == FACE_BRIGHTNESS) ? hitBrightness(x, y) : BR_NONE;
       if (brPressed == BR_SLIDER) sliderTo(x);
     } else {
       lx = x;
@@ -1090,7 +1464,7 @@ static void handleTouch() {
         held = true;
         sendMediaKey(BUTTONS[pressedButton].usage);
       }
-      if (face == FACE_CLOCK && !held && abs(lx - sx) < 30 && abs(ly - sy) < 30 &&
+      if (face == FACE_CLOCK && !notifVisible && !held && abs(lx - sx) < 30 && abs(ly - sy) < 30 &&
           pathLen < 40 && now - downAt > 800) {
         held = true;
         if (bleConnected && bleSecure) {
@@ -1108,6 +1482,13 @@ static void handleTouch() {
   if (!down) return;
   down = false;
   int dx = lx - sx, dy = ly - sy;
+
+  if (notifVisible) {  // any tap or swipe closes the notification
+    notificationTap(sx, sy);
+    pressedButton = -1;
+    brPressed = BR_NONE;
+    return;
+  }
 
   bool circle = face == FACE_CLOCK && !held && pathLen > CIRCLE_MIN_PATH &&
                 fabsf(turn) > CIRCLE_TURN;
@@ -1207,6 +1588,84 @@ static void pollPowerKey() {
   pmu.clearIrqStatus();
 }
 
+// ---------------------------------------------------------------------------
+// Sleep after SLEEP_AFTER_MS without a Bluetooth connection.
+// SLEEP_MODE 1: the power chip switches everything off (a few microamps).
+//               A short press of PWR switches it on again; it then starts
+//               up and reconnects to the phone by itself.
+// SLEEP_MODE 2: light sleep with screen and radio off; +/KEY or BOOT wakes.
+// ---------------------------------------------------------------------------
+static void drawSleepScreen() {
+  cv.fillScreen(C_BG);
+  cv.fillCircle(CX, 170, 56, C_AMBER);  // moon
+  cv.fillCircle(CX + 28, 150, 50, C_BG);
+  cv.setTextSize(1);
+  cv.setTextDatum(lgfx::textdatum::middle_center);
+  cv.setFont(FONT_BODY);
+  cv.setTextColor(C_TEXT);
+  cv.drawString("No connection", CX, 280);
+  cv.setTextColor(C_DIM);
+  cv.drawString(SLEEP_MODE == 1 ? "Press PWR to wake" : "Press a button to wake", CX, 326);
+  pushFrame();
+}
+
+static void goToSleep() {
+  Serial.println("No Bluetooth connection: going to sleep");
+  drawSleepScreen();
+  delay(2000);
+  lcd.setBrightness(0);
+  lcd.sleep();
+
+  if (SLEEP_MODE == 1 && pmuOk) {
+    Serial.flush();
+    pmu.clearIrqStatus();
+    pmu.shutdown();  // all power off; PWR switches it on again
+    delay(3000);
+    // Still running: the power chip did not switch off (e.g. on USB).
+    Serial.println("Power off failed, using light sleep");
+  }
+
+  // Light sleep until +/KEY or BOOT is pressed.
+  NimBLEDevice::deinit(true);
+  if (pmuOk) pmu.disableALDO3();  // display supply
+  if (PIN_BTN_PLUS >= 0) gpio_wakeup_enable((gpio_num_t)PIN_BTN_PLUS, GPIO_INTR_LOW_LEVEL);
+  if (PIN_BTN_MINUS >= 0) gpio_wakeup_enable((gpio_num_t)PIN_BTN_MINUS, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  Serial.flush();
+  esp_light_sleep_start();
+
+  // Woken up: wait until the buttons are released (BOOT held during a
+  // restart would start the download mode), then start again.
+  uint32_t t0 = millis();
+  while (millis() - t0 < 5000 &&
+         ((PIN_BTN_PLUS >= 0 && digitalRead(PIN_BTN_PLUS) == LOW) ||
+          (PIN_BTN_MINUS >= 0 && digitalRead(PIN_BTN_MINUS) == LOW)))
+    delay(10);
+  delay(50);
+  ESP.restart();
+}
+
+static void checkSleep() {
+  if (SLEEP_MODE == 0) return;
+  static uint32_t lastLinkMs = 0;
+  uint32_t now = millis();
+  if (bleConnected) {
+    lastLinkMs = now;
+    return;
+  }
+  // Touching the screen or a button also keeps it awake.
+  uint32_t from = lastLinkMs;
+  if ((int32_t)(lastActivityMs - from) > 0) from = lastActivityMs;
+  uint32_t idle = now - from;
+  if (idle >= SLEEP_AFTER_MS) {
+    goToSleep();
+  } else if (idle + 10000 >= SLEEP_AFTER_MS) {
+    static char msg[24];
+    snprintf(msg, sizeof(msg), "Sleep in %lu s", (unsigned long)((SLEEP_AFTER_MS - idle + 999) / 1000));
+    flash(msg, 300);
+  }
+}
+
 // Serial: "T YYYY-MM-DD HH:MM:SS"
 static void handleSerial() {
   static char line[40];
@@ -1273,6 +1732,9 @@ void loop() {
   btnMinus.poll();
   pollPowerKey();
   handleSerial();
+  ancsService();
+  updateNotification();
+  checkSleep();
 
   if (timeSyncPending && (int32_t)(millis() - timeSyncDueMs) >= 0) {
     timeSyncPending = false;

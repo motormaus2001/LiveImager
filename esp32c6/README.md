@@ -17,6 +17,21 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 > The ESP32-C6 has Bluetooth Low Energy only (no Classic Bluetooth), so it cannot receive
 > Bluetooth audio for its own speaker. It remote-controls the phone's playback.
 
+## Notifications (like an Apple Watch)
+
+* **iPhone:** automatic (Apple Notification Center Service). A new notification appears on any page with the app icon (coloured circle with the app's first letter), the app name, the title and up to four lines of text. Tap anywhere or press **Dismiss** to close it. It also closes by itself after 20 s, or when you read it on the phone.
+* **Calls:** shows the caller with **Decline** and **Accept** buttons.
+* Notifications that were already on the phone before connecting are not shown.
+* If the iPhone was paired before this version, remove the device in the iPhone's Bluetooth settings ("Forget This Device") and pair again, then allow **Share System Notifications** when the iPhone asks.
+* **Android:** no built-in service. An app can write `App\nTitle\nMessage` (UTF-8) to characteristic `7F1E0003-5A7C-4B8E-9F3D-2C6A1B0E4D10`.
+
+## Sleep
+
+* After **1 minute without a Bluetooth connection** the device goes to sleep. A "Sleep in 10 s" countdown appears first. Touching the screen or pressing a button starts the minute again.
+* **Default (`SLEEP_MODE 1`):** the power chip switches everything off. This uses the least power possible (only a few microamps). **Press PWR briefly to wake it.** It then starts up and reconnects to the phone by itself.
+* The **+/KEY** and **BOOT** buttons cannot wake the board from this mode, because they are not connected to the power chip. If you want them to wake it, set `SLEEP_MODE 2` in `config.h` (light sleep: screen and Bluetooth off; uses more power).
+* `SLEEP_MODE 0` switches sleep off. `SLEEP_AFTER_MS` sets the time.
+
 ## Song title
 
 * **iPhone:** automatic (Apple Media Service).
@@ -41,3 +56,4 @@ All settings are in [`LiveImagerRemoteC6/config.h`](LiveImagerRemoteC6/config.h)
 | Touches land in the wrong place | `TOUCH_SWAP_XY`, `TOUCH_INVERT_X`, `TOUCH_INVERT_Y` |
 | + button does nothing | `PIN_BTN_PLUS` (default GPIO10) |
 | Default brightness on first start | `LCD_BRIGHTNESS` (0–255) |
+| Sleep too early, or not wanted | `SLEEP_AFTER_MS`, `SLEEP_MODE` |
