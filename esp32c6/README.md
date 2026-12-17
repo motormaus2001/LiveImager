@@ -7,8 +7,8 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
 * **Page 1, Media:** amber-coloured square buttons for Previous, Play/Pause and Next, with Mute below. Text uses the iPhone default size (17 pt). Volume is on the side buttons.
 * **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the date at the top, the very large time below it, and a "Now Playing" card with the song title (scrolls when it is long) and the artist.
-* **Draw a circle** on the clock page with one finger: **clockwise = next song**, counter-clockwise = previous song. A short "Next song" message confirms it.
-* After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock. **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
+* **On the clock page, swipe left = next song, swipe right = previous song.** A short "Next song" message confirms it. To leave the clock page, tap it (goes to the media page) or **draw a circle**: clockwise = next page, counter-clockwise = previous page.
+* After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause. Hold + or − to repeat.
 * **Battery:** the charge level is shown at the top and sent to the phone as the Bluetooth battery level.

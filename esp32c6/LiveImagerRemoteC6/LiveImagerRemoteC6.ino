@@ -6,8 +6,9 @@
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute, sent to the phone as a BLE media remote (HID).
  *  - Face 3 "Clock" (iOS Lock Screen style, amber): date, large time and a
- *    "Now Playing" card. Draw a circle clockwise = next song,
- *    counter-clockwise = previous song. Tap = back to the media page.
+ *    "Now Playing" card. Swipe left = next song, swipe right = previous
+ *    song. Circle clockwise / counter-clockwise = next / previous page.
+ *    Tap = back to the media page.
  *    Time comes from the phone and is kept in the battery-backed RTC.
  *  - Side buttons: +/KEY = Volume +, BOOT/- = Volume -, PWR = Play/Pause.
  *  - Swipe left/right to switch faces. After 10 s without activity the
@@ -1112,10 +1113,13 @@ static void handleTouch() {
                 fabsf(turn) > CIRCLE_TURN;
 
   if (circle) {
-    // Clockwise circle = next song, counter-clockwise = previous song.
+    // Clock page: clockwise circle = next page, counter-clockwise = previous.
+    switchFace(turn > 0 ? 1 : -1);
+  } else if (face == FACE_CLOCK && abs(dx) > 100 && abs(dx) > abs(dy)) {
+    // Clock page: swipe left = next song, swipe right = previous song.
     if (bleConnected) {
-      sendMediaKey(turn > 0 ? BUTTONS[BTN_NEXT_INDEX].usage : BUTTONS[BTN_PREV_INDEX].usage);
-      flash(turn > 0 ? "Next song" : "Previous song", 900);
+      sendMediaKey(dx < 0 ? BUTTONS[BTN_NEXT_INDEX].usage : BUTTONS[BTN_PREV_INDEX].usage);
+      flash(dx < 0 ? "Next song" : "Previous song", 900);
     } else {
       flash("Not connected");
     }
