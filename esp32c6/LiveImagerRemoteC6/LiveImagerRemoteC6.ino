@@ -427,6 +427,7 @@ static char notifLines[4][76];
 static int notifLineCount = 0;
 static char notifTitle[76];
 
+static uint32_t lastActivityMs = 0;  // last touch or button press
 static const char* flashText = nullptr;
 static uint32_t flashUntilMs = 0;
 
@@ -1343,7 +1344,6 @@ static void render() {
 // ---------------------------------------------------------------------------
 // Input: touch (tap / hold / swipe), side buttons, PWR key
 // ---------------------------------------------------------------------------
-static uint32_t lastActivityMs = 0;
 
 // Swipe left = next face, swipe right = previous face (Audio, Clock, Brightness).
 static void switchFace(int dir) {
