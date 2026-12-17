@@ -19,7 +19,8 @@
  *
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
- *  - Sleeps after 1 min without a Bluetooth connection (see config.h).
+ *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
+ *    without a new song title (see config.h).
  *
  *  Song title: iPhone via Apple Media Service (automatic). Android/apps:
  *  write UTF-8 text to characteristic 7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10.
@@ -511,7 +512,10 @@ static void toDisplayText(const uint8_t* in, size_t len, char* out, size_t outSi
   out[o] = 0;
 }
 
+static volatile uint32_t lastTitleChangeMs = 0;  // for the sleep timer
+
 static void setTrack(const char* title, const char* artist) {
+  if (title && title[0] && strcmp(title, trackTitle) != 0) lastTitleChangeMs = millis();
   taskENTER_CRITICAL(&trackMux);
   if (title) strlcpy(trackTitle, title, sizeof(trackTitle));
   if (artist) strlcpy(trackArtist, artist, sizeof(trackArtist));
@@ -780,6 +784,7 @@ static void syncTimeFromPhone() {
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer*, NimBLEConnInfo& info) override {
     bleConnected = true;
+    lastTitleChangeMs = millis();
     bleSecure = false;
     bleConnHandle = info.getConnHandle();
     remoteCtsChr = nullptr;
@@ -956,14 +961,6 @@ static int pageAccent() { return face == FACE_BRIGHTNESS ? C_ACCENT : C_AMBER; }
 // iPhone's default text size is 17 pt (about 2.6 mm tall). On this 314 ppi
 // screen that is about 33 px, closest to FreeSans 18pt (35 px).
 static const lgfx::IFont* const FONT_BODY = &lgfx::fonts::FreeSans18pt7b;
-
-static void drawFaceDots() {
-  for (int i = 0; i < FACE_COUNT; i++) {
-    int x = CX - 28 + i * 28, y = 452;
-    if (i == face) cv.fillCircle(x, y, 8, pageAccent());
-    else cv.drawCircle(x, y, 8, C_DIM);
-  }
-}
 
 // Battery symbol + percent at the top edge (only with a battery fitted).
 static void drawBattery() {
@@ -1157,7 +1154,6 @@ static void drawPairingScreen() {
   cv.setTextColor(C_AMBER);
   cv.drawString(BT_DEVICE_NAME, CX, 382);
   drawBattery();
-  drawFaceDots();
 }
 
 static void drawAudioFace() {
@@ -1183,13 +1179,12 @@ static void drawAudioFace() {
   cv.fillCircle(60, 420, 24, C_BTN);
   drawBtRune(58, 420, 26, bleSecure ? C_AMBER : C_WARN, 3);
   drawBattery();
-  drawFaceDots();
 }
 
 // ---- Clock page, styled like the iOS Lock Screen (amber) -------------------
 // Date line, very large time, and a "Now Playing" card with the song.
-static constexpr int CARD_X = 24, CARD_Y = 262, CARD_W = 432, CARD_H = 150;
-static constexpr int TITLE_X = 48, TITLE_W = 384;
+static constexpr int CARD_X = 16, CARD_Y = 256, CARD_W = 448, CARD_H = 210;
+static constexpr int TITLE_X = 42, TITLE_W = 396;
 static constexpr int TICKER_SPEED = 50;  // pixels per second
 
 static void drawNowPlayingCard() {
@@ -1209,17 +1204,17 @@ static void drawNowPlayingCard() {
 
   cv.setTextSize(1);
   cv.setTextDatum(lgfx::textdatum::middle_left);
-  cv.setFont(&lgfx::fonts::FreeSansBold9pt7b);
+  cv.setFont(&lgfx::fonts::FreeSansBold12pt7b);
   cv.setTextColor(C_AMBER);
-  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 30);
+  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 36);
 
   // Title: scrolls right-to-left when it is too long for the card.
-  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
   cv.setTextColor(title[0] ? C_TEXT : C_DIM);
   const char* shown = title[0] ? title : "Not playing";
   int tw = cv.textWidth(shown);
-  int ty = CARD_Y + 74;
-  cv.setClipRect(TITLE_X, ty - 24, TITLE_W, 48);
+  int ty = CARD_Y + 102;
+  cv.setClipRect(TITLE_X, ty - 34, TITLE_W, 68);
   if (tw <= TITLE_W) {
     cv.drawString(shown, TITLE_X, ty);
   } else {
@@ -1230,10 +1225,10 @@ static void drawNowPlayingCard() {
   cv.clearClipRect();
 
   if (artist[0]) {
-    cv.setFont(&lgfx::fonts::FreeSans12pt7b);
+    cv.setFont(&lgfx::fonts::FreeSans18pt7b);
     cv.setTextColor(C_AMBER);
-    cv.setClipRect(TITLE_X, CARD_Y + 100, TITLE_W, 40);
-    cv.drawString(artist, TITLE_X, CARD_Y + 118);
+    cv.setClipRect(TITLE_X, CARD_Y + 136, TITLE_W, 56);
+    cv.drawString(artist, TITLE_X, CARD_Y + 164);
     cv.clearClipRect();
   }
 }
@@ -1275,7 +1270,6 @@ static void drawClockFace() {
   cv.drawString(buf, CX, 236);
 
   drawNowPlayingCard();
-  drawFaceDots();
 }
 
 // Brightness face: big percent, slider, and - / + buttons.
@@ -1328,7 +1322,6 @@ static void drawBrightnessFace() {
     cv.fillRect(x - 20, BR_BTN_Y - 3, 40, 7, C_TEXT);
     if (i == 1) cv.fillRect(x - 3, BR_BTN_Y - 20, 7, 40, C_TEXT);
   }
-  drawFaceDots();
 }
 
 static void render() {
@@ -1589,12 +1582,15 @@ static void pollPowerKey() {
 }
 
 // ---------------------------------------------------------------------------
-// Sleep after SLEEP_AFTER_MS without a Bluetooth connection.
+// Sleep after SLEEP_AFTER_MS without a Bluetooth connection, or after
+// SLEEP_NO_TITLE_MS without a new song title while connected.
 // SLEEP_MODE 1: the power chip switches everything off (a few microamps).
 //               A short press of PWR switches it on again; it then starts
 //               up and reconnects to the phone by itself.
 // SLEEP_MODE 2: light sleep with screen and radio off; +/KEY or BOOT wakes.
 // ---------------------------------------------------------------------------
+static const char* sleepReason = "No connection";
+
 static void drawSleepScreen() {
   cv.fillScreen(C_BG);
   cv.fillCircle(CX, 170, 56, C_AMBER);  // moon
@@ -1603,7 +1599,7 @@ static void drawSleepScreen() {
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.setFont(FONT_BODY);
   cv.setTextColor(C_TEXT);
-  cv.drawString("No connection", CX, 280);
+  cv.drawString(sleepReason, CX, 280);
   cv.setTextColor(C_DIM);
   cv.drawString(SLEEP_MODE == 1 ? "Press PWR to wake" : "Press a button to wake", CX, 326);
   pushFrame();
@@ -1649,19 +1645,26 @@ static void checkSleep() {
   if (SLEEP_MODE == 0) return;
   static uint32_t lastLinkMs = 0;
   uint32_t now = millis();
+  uint32_t from, limit;
   if (bleConnected) {
+    // Connected: sleep when the song title has not changed for a while.
     lastLinkMs = now;
-    return;
+    from = lastTitleChangeMs;
+    limit = SLEEP_NO_TITLE_MS;
+    sleepReason = "No new song";
+  } else {
+    from = lastLinkMs;
+    limit = SLEEP_AFTER_MS;
+    sleepReason = "No connection";
   }
   // Touching the screen or a button also keeps it awake.
-  uint32_t from = lastLinkMs;
   if ((int32_t)(lastActivityMs - from) > 0) from = lastActivityMs;
   uint32_t idle = now - from;
-  if (idle >= SLEEP_AFTER_MS) {
+  if (idle >= limit) {
     goToSleep();
-  } else if (idle + 10000 >= SLEEP_AFTER_MS) {
+  } else if (idle + 10000 >= limit) {
     static char msg[24];
-    snprintf(msg, sizeof(msg), "Sleep in %lu s", (unsigned long)((SLEEP_AFTER_MS - idle + 999) / 1000));
+    snprintf(msg, sizeof(msg), "Sleep in %lu s", (unsigned long)((limit - idle + 999) / 1000));
     flash(msg, 300);
   }
 }

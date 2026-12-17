@@ -44,6 +44,9 @@
 // Go to sleep after this long without a Bluetooth connection (ms).
 // Touching the screen or pressing a button starts the time again.
 #define SLEEP_AFTER_MS (60UL * 1000UL)
+// While connected: go to sleep when the song title has not changed for this
+// long (ms). Touching the screen or pressing a button starts the time again.
+#define SLEEP_NO_TITLE_MS (10UL * 60UL * 1000UL)
 // 0 = never sleep
 // 1 = switch off completely (lowest power); a short press of PWR wakes it
 // 2 = light sleep (screen and Bluetooth off); +/KEY or BOOT wakes it

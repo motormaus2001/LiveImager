@@ -6,7 +6,7 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
 * **Page 1, Media:** amber-coloured square buttons for Previous, Play/Pause and Next, with Mute below. Text uses the iPhone default size (17 pt). Volume is on the side buttons.
-* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the date at the top, the very large time below it, and a "Now Playing" card with the song title (scrolls when it is long) and the artist.
+* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the date at the top, the very large time below it, and a large "Now Playing" card with the song title (scrolls when it is long) and the artist.
 * **On the clock page, swipe left = next song, swipe right = previous song.** A short "Next song" message confirms it. To leave the clock page, tap it (goes to the media page) or **draw a circle**: clockwise = next page, counter-clockwise = previous page.
 * After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
@@ -30,6 +30,7 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 * After **1 minute without a Bluetooth connection** the device goes to sleep. A "Sleep in 10 s" countdown appears first. Touching the screen or pressing a button starts the minute again.
 * **Default (`SLEEP_MODE 1`):** the power chip switches everything off. This uses the least power possible (only a few microamps). **Press PWR briefly to wake it.** It then starts up and reconnects to the phone by itself.
 * The **+/KEY** and **BOOT** buttons cannot wake the board from this mode, because they are not connected to the power chip. If you want them to wake it, set `SLEEP_MODE 2` in `config.h` (light sleep: screen and Bluetooth off; uses more power).
+* **While connected**, it also goes to sleep when the **song title has not changed for 10 minutes** (for example, music paused or stopped). Touching the screen or a button starts the 10 minutes again. Change this with `SLEEP_NO_TITLE_MS`.
 * `SLEEP_MODE 0` switches sleep off. `SLEEP_AFTER_MS` sets the time.
 
 ## Song title
@@ -56,4 +57,4 @@ All settings are in [`LiveImagerRemoteC6/config.h`](LiveImagerRemoteC6/config.h)
 | Touches land in the wrong place | `TOUCH_SWAP_XY`, `TOUCH_INVERT_X`, `TOUCH_INVERT_Y` |
 | + button does nothing | `PIN_BTN_PLUS` (default GPIO10) |
 | Default brightness on first start | `LCD_BRIGHTNESS` (0–255) |
-| Sleep too early, or not wanted | `SLEEP_AFTER_MS`, `SLEEP_MODE` |
+| Sleep too early, or not wanted | `SLEEP_AFTER_MS`, `SLEEP_NO_TITLE_MS`, `SLEEP_MODE` |
