@@ -5,11 +5,13 @@
  *  - Advertises over Bluetooth LE so the phone can find it and pair.
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute, sent to the phone as a BLE media remote (HID).
- *  - Face 2 "Clock": weekday, date, scrolling song title and time.
+ *  - Face 3 "Clock" (iOS Lock Screen style, amber): date, large time and a
+ *    "Now Playing" card. Draw a circle clockwise = next song,
+ *    counter-clockwise = previous song. Tap = back to the media page.
  *    Time comes from the phone and is kept in the battery-backed RTC.
  *  - Side buttons: +/KEY = Volume +, BOOT/- = Volume -, PWR = Play/Pause.
  *  - Swipe left/right to switch faces. After 10 s without activity the
- *    clock is shown; tapping the clock skips to the next song.
+ *    clock is shown.
  *
  *  The ESP32-C6 has Bluetooth LE only (no Classic Bluetooth / A2DP), so the
  *  remote controls the phone's player; it does not stream audio itself.
@@ -26,6 +28,7 @@
 #define XPOWERS_CHIP_AXP2101
 #include <XPowersLib.h>
 #include <LovyanGFX.hpp>
+#include "clock_font.h"
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 #include <Preferences.h>
@@ -314,6 +317,7 @@ static const MediaButton BUTTONS[] = {
 static const int BUTTON_COUNT = sizeof(BUTTONS) / sizeof(BUTTONS[0]);
 static const int BTN_PLAY_INDEX = 0;
 static const int BTN_NEXT_INDEX = 2;
+static const int BTN_PREV_INDEX = 1;
 
 // Volume is only on the side buttons (not on screen).
 static constexpr uint16_t USAGE_VOLUP = 0x00E9;
@@ -708,8 +712,8 @@ static void drawIcon(Icon ic, int x, int y, int col) {
   }
 }
 
-// Page 1 (media) uses amber, the other pages blue.
-static int pageAccent() { return face == FACE_AUDIO ? C_AMBER : C_ACCENT; }
+// Media and clock pages use amber, the brightness page blue.
+static int pageAccent() { return face == FACE_BRIGHTNESS ? C_ACCENT : C_AMBER; }
 
 // iPhone's default text size is 17 pt (about 2.6 mm tall). On this 314 ppi
 // screen that is about 33 px, closest to FreeSans 18pt (35 px).
@@ -807,104 +811,95 @@ static void drawAudioFace() {
   drawFaceDots();
 }
 
-// Song title band in the middle of the clock face, scrolling slowly from
-// right to left.
-static constexpr int TICKER_X = 44, TICKER_W = 392, TICKER_Y = 196, TICKER_H = 88;
-static constexpr int TICKER_SPEED = 60;  // pixels per second
+// ---- Clock page, styled like the iOS Lock Screen (amber) -------------------
+// Date line, very large time, and a "Now Playing" card with the song.
+static constexpr int CARD_X = 24, CARD_Y = 262, CARD_W = 432, CARD_H = 150;
+static constexpr int TITLE_X = 48, TITLE_W = 384;
+static constexpr int TICKER_SPEED = 50;  // pixels per second
 
-static void drawTrackTicker() {
-  char line[sizeof(trackLine)];
+static void drawNowPlayingCard() {
+  char title[sizeof(trackTitle)], artist[sizeof(trackArtist)], line[sizeof(trackLine)];
   taskENTER_CRITICAL(&trackMux);
+  memcpy(title, trackTitle, sizeof(title));
+  memcpy(artist, trackArtist, sizeof(artist));
   memcpy(line, trackLine, sizeof(line));
   bool changed = trackChanged;
   trackChanged = false;
   taskEXIT_CRITICAL(&trackMux);
   if (changed) trackShownAt = millis();
-  if (!line[0]) return;
+  // Text from an app arrives as one line in "title".
+  if (!title[0] && line[0]) strlcpy(title, line, sizeof(title));
 
-  cv.setFont(&lgfx::fonts::FreeSans24pt7b);
-  cv.setTextSize(1.5f);
-  cv.setTextColor(C_PLAY);
-  cv.setTextDatum(lgfx::textdatum::middle_left);
-  int tw = cv.textWidth(line);
+  cv.fillRoundRect(CARD_X, CARD_Y, CARD_W, CARD_H, 28, C_AMBER_BG);
 
-  cv.setClipRect(TICKER_X, TICKER_Y, TICKER_W, TICKER_H);
-  // Enter at the right edge, leave at the left edge, then start again.
-  uint32_t travel = tw + TICKER_W;
-  uint32_t offset = ((millis() - trackShownAt) * TICKER_SPEED / 1000) % travel;
-  cv.drawString(line, TICKER_X + TICKER_W - (int)offset, TICKER_Y + TICKER_H / 2);
-  cv.clearClipRect();
   cv.setTextSize(1);
-}
+  cv.setTextDatum(lgfx::textdatum::middle_left);
+  cv.setFont(&lgfx::fonts::FreeSansBold9pt7b);
+  cv.setTextColor(C_AMBER);
+  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 30);
 
-// Seconds shown as a blue arc running around the edge (starts at 12 o'clock).
-static void drawSecondsArc(float sec) {
-  float end = 270.0f + sec * 6.0f;  // 0 deg = 3 o'clock, clockwise
-  if (end <= 360.0f) {
-    cv.fillArc(CX, CY, 239, 230, 270.0f, end, C_ACCENT);
+  // Title: scrolls right-to-left when it is too long for the card.
+  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
+  cv.setTextColor(title[0] ? C_TEXT : C_DIM);
+  const char* shown = title[0] ? title : "Not playing";
+  int tw = cv.textWidth(shown);
+  int ty = CARD_Y + 74;
+  cv.setClipRect(TITLE_X, ty - 24, TITLE_W, 48);
+  if (tw <= TITLE_W) {
+    cv.drawString(shown, TITLE_X, ty);
   } else {
-    cv.fillArc(CX, CY, 239, 230, 270.0f, 360.0f, C_ACCENT);
-    cv.fillArc(CX, CY, 239, 230, 0.0f, end - 360.0f, C_ACCENT);
+    uint32_t travel = tw + TITLE_W;
+    uint32_t off = ((millis() - trackShownAt) * TICKER_SPEED / 1000) % travel;
+    cv.drawString(shown, TITLE_X + TITLE_W - (int)off, ty);
+  }
+  cv.clearClipRect();
+
+  if (artist[0]) {
+    cv.setFont(&lgfx::fonts::FreeSans12pt7b);
+    cv.setTextColor(C_AMBER);
+    cv.setClipRect(TITLE_X, CARD_Y + 100, TITLE_W, 40);
+    cv.drawString(artist, TITLE_X, CARD_Y + 118);
+    cv.clearClipRect();
   }
 }
 
 static void drawClockFace() {
-  cv.fillArc(CX, CY, 239, 230, 0, 360, C_RING);
-  for (int i = 0; i < 12; i++) {  // hour dots
-    float a = i * 30 * DEG_TO_RAD;
-    cv.fillCircle(CX + sinf(a) * 214, CY - cosf(a) * 214, i % 3 == 0 ? 5 : 3, C_DIM);
-  }
   drawBattery();
-  cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.setTextSize(1);
+  cv.setTextDatum(lgfx::textdatum::middle_center);
 
-  if (!timeValid) {
-    cv.setFont(&lgfx::fonts::FreeSans18pt7b);
-    cv.setTextColor(C_DIM);
-    cv.drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, 136);
-    cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
-    cv.setTextSize(2);
-    cv.setTextColor(C_GHOST);
-    cv.drawString("--:--", CX, 340);
-    cv.setTextSize(1);
-    drawTrackTicker();
-    drawFaceDots();
-    return;
+  char buf[40];
+  struct tm t = {};
+  if (timeValid) {
+    time_t now = time(nullptr);
+    gmtime_r(&now, &t);
   }
 
-  time_t now = time(nullptr);
-  struct tm t;
-  gmtime_r(&now, &t);
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  drawSecondsArc(t.tm_sec + tv.tv_usec / 1e6f);
-
-  char buf[24];
-  // Weekday (small) and date (large) at the top
+  // Date line (iOS: "Thursday, 17 December")
   cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
-  cv.setTextColor(C_DIM);
-  strftime(buf, sizeof(buf), "%A", &t);
-  cv.drawString(buf, CX, 76);
+  if (timeValid) {
+    strftime(buf, sizeof(buf), "%A, %d %B", &t);
+    if (cv.textWidth(buf) > 430) strftime(buf, sizeof(buf), "%a, %d %b", &t);
+    cv.setTextColor(C_AMBER);
+  } else {
+    strlcpy(buf, bleConnected ? "Waiting for time" : "Connect phone", sizeof(buf));
+    cv.setTextColor(C_DIM);
+  }
+  cv.drawString(buf, CX, 66);
 
-  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
-  cv.setTextSize(1.5f);
-  cv.setTextColor(C_ACCENT);
-  strftime(buf, sizeof(buf), "%d %b", &t);
-  cv.drawString(buf, CX, 140);
-  cv.setTextSize(1);
+  // Very large time
+  cv.setFont(&ClockDigits);
+  cv.setTextDatum(lgfx::textdatum::baseline_center);
+  if (timeValid) {
+    strftime(buf, sizeof(buf), "%H:%M", &t);
+    cv.setTextColor(C_AMBER);
+  } else {
+    strlcpy(buf, "00:00", sizeof(buf));
+    cv.setTextColor(C_GHOST);
+  }
+  cv.drawString(buf, CX, 236);
 
-  // Song title (middle)
-  drawTrackTicker();
-
-  // Digital time (bottom)
-  cv.setTextDatum(lgfx::textdatum::middle_center);
-  strftime(buf, sizeof(buf), "%H:%M", &t);
-  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
-  cv.setTextSize(2);
-  cv.setTextColor(C_TEXT);
-  cv.drawString(buf, CX, 344);
-  cv.setTextSize(1);
-
+  drawNowPlayingCard();
   drawFaceDots();
 }
 
@@ -1021,9 +1016,21 @@ static void pressButtonVisual(int index, uint32_t ms) {
   litUntilMs = millis() + ms;
 }
 
+// Circle gesture: the finger's direction of travel is sampled every
+// CIRCLE_STEP pixels and the change of direction is added up. One full
+// circle turns the direction by 2*pi (positive = clockwise on the screen,
+// because y points down).
+static constexpr int CIRCLE_STEP = 12;
+static constexpr float CIRCLE_TURN = 5.0f;  // about 290 degrees is enough
+static constexpr int CIRCLE_MIN_PATH = 250;
+
 static void handleTouch() {
   static bool down = false;
   static int sx, sy, lx, ly;
+  static int px, py;            // last circle sample point
+  static float heading, turn;   // circle tracking
+  static bool hasHeading;
+  static int pathLen;
   static uint32_t downAt = 0, lastRepeat = 0, lastSeen = 0;
   static bool held = false;
 
@@ -1041,6 +1048,11 @@ static void handleTouch() {
       held = false;
       sx = lx = x;
       sy = ly = y;
+      px = x;
+      py = y;
+      hasHeading = false;
+      turn = 0;
+      pathLen = 0;
       downAt = now;
       pressedButton = (face == FACE_AUDIO && bleConnected) ? hitButton(x, y) : -1;
       brPressed = (face == FACE_BRIGHTNESS) ? hitBrightness(x, y) : BR_NONE;
@@ -1048,6 +1060,21 @@ static void handleTouch() {
     } else {
       lx = x;
       ly = y;
+      int mx = x - px, my = y - py;
+      if (mx * mx + my * my >= CIRCLE_STEP * CIRCLE_STEP) {
+        float h = atan2f((float)my, (float)mx);
+        if (hasHeading) {
+          float d = h - heading;
+          while (d > PI) d -= 2 * PI;
+          while (d < -PI) d += 2 * PI;
+          turn += d;
+        }
+        heading = h;
+        hasHeading = true;
+        pathLen += (int)sqrtf((float)(mx * mx + my * my));
+        px = x;
+        py = y;
+      }
       if (abs(lx - sx) > 50 || abs(ly - sy) > 50) {  // swiping
         pressedButton = -1;
         if (brPressed != BR_SLIDER) brPressed = BR_NONE;
@@ -1063,7 +1090,7 @@ static void handleTouch() {
         sendMediaKey(BUTTONS[pressedButton].usage);
       }
       if (face == FACE_CLOCK && !held && abs(lx - sx) < 30 && abs(ly - sy) < 30 &&
-          now - downAt > 800) {
+          pathLen < 40 && now - downAt > 800) {
         held = true;
         if (bleConnected && bleSecure) {
           timeSyncDueMs = now;
@@ -1081,7 +1108,18 @@ static void handleTouch() {
   down = false;
   int dx = lx - sx, dy = ly - sy;
 
-  if (brPressed == BR_SLIDER) {
+  bool circle = face == FACE_CLOCK && !held && pathLen > CIRCLE_MIN_PATH &&
+                fabsf(turn) > CIRCLE_TURN;
+
+  if (circle) {
+    // Clockwise circle = next song, counter-clockwise = previous song.
+    if (bleConnected) {
+      sendMediaKey(turn > 0 ? BUTTONS[BTN_NEXT_INDEX].usage : BUTTONS[BTN_PREV_INDEX].usage);
+      flash(turn > 0 ? "Next song" : "Previous song", 900);
+    } else {
+      flash("Not connected");
+    }
+  } else if (brPressed == BR_SLIDER) {
     saveBrightness();  // finished dragging
   } else if (brPressed == BR_MINUS || brPressed == BR_PLUS) {
     brightnessPct += (brPressed == BR_PLUS) ? 10 : -10;
@@ -1097,13 +1135,9 @@ static void handleTouch() {
     static char msg[24];
     snprintf(msg, sizeof(msg), "Brightness %d%%", brightnessPct);
     flash(msg, 800);
-  } else if (face == FACE_CLOCK && !held && abs(dx) < 30 && abs(dy) < 30) {
-    // Tap on the clock: next song, back to the media page.
+  } else if (face == FACE_CLOCK && !held && abs(dx) < 30 && abs(dy) < 30 && pathLen < 60) {
+    // Tap on the clock: back to the media page.
     face = FACE_AUDIO;
-    if (bleConnected) {
-      sendMediaKey(BUTTONS[BTN_NEXT_INDEX].usage);
-      pressButtonVisual(BTN_NEXT_INDEX, 400);
-    }
   } else if (pressedButton >= 0 && !held) {
     sendMediaKey(BUTTONS[pressedButton].usage);
     pressButtonVisual(pressedButton, 200);
