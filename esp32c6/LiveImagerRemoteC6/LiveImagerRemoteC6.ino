@@ -10,7 +10,8 @@
  *    song. Circle clockwise / counter-clockwise = next / previous page.
  *    Tap = back to the media page.
  *    Time comes from the phone and is kept in the battery-backed RTC.
- *  - Side buttons: +/KEY = Volume +, BOOT/- = Volume -, PWR = Play/Pause.
+ *  - Side buttons: +/KEY = Volume +, BOOT/- = Volume -, PWR = Play/Pause,
+ *    hold PWR 2 s = switch off (short PWR press switches on again).
  *  - Swipe left/right to switch faces. After 10 s without activity the
  *    clock is shown.
  *
@@ -201,7 +202,8 @@ static void setupPower() {
   // PWR key short press -> interrupt flag we poll
   pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
   pmu.clearIrqStatus();
-  pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+  pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
+  pmu.setIrqLevelTime(XPOWERS_AXP2101_IRQ_TIME_2S);  // long press = 2 s
   // A short press of PWR switches the board on again after sleep.
   pmu.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);
 
@@ -1563,11 +1565,21 @@ struct SideButton {
 static SideButton btnPlus{PIN_BTN_PLUS, USAGE_VOLUP, "Volume +"};
 static SideButton btnMinus{PIN_BTN_MINUS, USAGE_VOLDN, "Volume -"};
 
+static const char* sleepReason = "No connection";
+static bool sleepPowerOff = true;
+static void goToSleep(bool powerOff);
+
+// PWR: short press = Play/Pause, hold 2 s = switch off (lowest power).
 static void pollPowerKey() {
   static uint32_t last = 0;
   if (!pmuOk || millis() - last < 100) return;
   last = millis();
   pmu.getIrqStatus();
+  if (pmu.isPekeyLongPressIrq()) {
+    pmu.clearIrqStatus();
+    sleepReason = "Switched off";
+    goToSleep(true);
+  }
   if (pmu.isPekeyShortPressIrq()) {
     lastActivityMs = millis();
     if (bleConnected) {
@@ -1589,8 +1601,6 @@ static void pollPowerKey() {
 //               up and reconnects to the phone by itself.
 // SLEEP_MODE 2: light sleep with screen and radio off; +/KEY or BOOT wakes.
 // ---------------------------------------------------------------------------
-static const char* sleepReason = "No connection";
-
 static void drawSleepScreen() {
   cv.fillScreen(C_BG);
   cv.fillCircle(CX, 170, 56, C_AMBER);  // moon
@@ -1601,18 +1611,20 @@ static void drawSleepScreen() {
   cv.setTextColor(C_TEXT);
   cv.drawString(sleepReason, CX, 280);
   cv.setTextColor(C_DIM);
-  cv.drawString(SLEEP_MODE == 1 ? "Press PWR to wake" : "Press a button to wake", CX, 326);
+  cv.drawString(sleepPowerOff ? "Press PWR to wake" : "Press a button to wake", CX, 326);
   pushFrame();
 }
 
-static void goToSleep() {
-  Serial.println("No Bluetooth connection: going to sleep");
+// powerOff: switch everything off with the power chip (lowest power).
+static void goToSleep(bool powerOff) {
+  Serial.printf("Going to sleep: %s\n", sleepReason);
+  sleepPowerOff = powerOff;
   drawSleepScreen();
   delay(2000);
   lcd.setBrightness(0);
   lcd.sleep();
 
-  if (SLEEP_MODE == 1 && pmuOk) {
+  if (powerOff && pmuOk) {
     Serial.flush();
     pmu.clearIrqStatus();
     pmu.shutdown();  // all power off; PWR switches it on again
@@ -1661,7 +1673,7 @@ static void checkSleep() {
   if ((int32_t)(lastActivityMs - from) > 0) from = lastActivityMs;
   uint32_t idle = now - from;
   if (idle >= limit) {
-    goToSleep();
+    goToSleep(SLEEP_MODE == 1);
   } else if (idle + 10000 >= limit) {
     static char msg[24];
     snprintf(msg, sizeof(msg), "Sleep in %lu s", (unsigned long)((limit - idle + 999) / 1000));

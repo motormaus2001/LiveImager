@@ -10,7 +10,7 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 * **On the clock page, swipe left = next song, swipe right = previous song.** A short "Next song" message confirms it. To leave the clock page, tap it (goes to the media page) or **draw a circle**: clockwise = next page, counter-clockwise = previous page.
 * After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
-* **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause. Hold + or − to repeat.
+* **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause, **hold PWR for 2 s = switch off** (lowest power; a short press of PWR switches it on again). Hold + or − to repeat.
 * **Battery:** the charge level is shown at the top and sent to the phone as the Bluetooth battery level.
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app.
 
