@@ -17,6 +17,10 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 > The ESP32-C6 has Bluetooth Low Energy only (no Classic Bluetooth), so it cannot receive
 > Bluetooth audio for its own speaker. It remote-controls the phone's playback.
 
+## AMOLED screen care
+
+While the screen is on, it is refreshed **every 10 minutes**: for about half a second it goes black, white and black, then the picture comes back **moved by 2 pixels** (it cycles through 9 positions). This helps prevent burn-in of fixed parts such as the clock digits. Change or switch off with `AMOLED_REFRESH_MS` in `config.h` (0 = off).
+
 ## Notifications (like an Apple Watch)
 
 * **iPhone:** automatic (Apple Notification Center Service). A new notification appears on any page with the app icon (coloured circle with the app's first letter), the app name, the title and up to four lines of text. Tap anywhere or press **Dismiss** to close it. It also closes by itself after 20 s, or when you read it on the phone.

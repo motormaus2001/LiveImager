@@ -51,3 +51,9 @@
 // 1 = switch off completely (lowest power); a short press of PWR wakes it
 // 2 = light sleep (screen and Bluetooth off); +/KEY or BOOT wakes it
 #define SLEEP_MODE 1
+
+// ---- AMOLED care ---------------------------------------------------------------
+// While the screen is on: every AMOLED_REFRESH_MS the screen briefly goes
+// black - white - black and the picture is moved by 2 pixels, so that fixed
+// parts (like the clock) do not burn in. 0 = off.
+#define AMOLED_REFRESH_MS (10UL * 60UL * 1000UL)

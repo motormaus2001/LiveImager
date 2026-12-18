@@ -20,6 +20,7 @@
  *
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
+ *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
  *    without a new song title (see config.h).
  *
@@ -155,21 +156,56 @@ static void setPaletteEntry(int i, uint32_t rgb) {
 static constexpr int STRIP_ROWS = 16;
 static uint16_t stripBuf[W * STRIP_ROWS];
 
+// AMOLED care: the whole picture is moved by a few pixels at every screen
+// refresh (pixel shift), so fixed parts do not burn in. shiftX is even.
+static int shiftX = 0, shiftY = 0;
+
 static void pushFrame() {
   const uint8_t* fb = (const uint8_t*)cv.getBuffer();
   if (!fb) return;
+  const uint16_t black = palette565[C_BG];
   lcd.startWrite();
   for (int y = 0; y < H; y += STRIP_ROWS) {
-    const uint8_t* src = fb + (size_t)y * (W / 2);
     uint16_t* dst = stripBuf;
-    for (int i = 0; i < W * STRIP_ROWS / 2; i++) {
-      uint8_t two = src[i];
-      *dst++ = palette565[two >> 4];    // first pixel: high nibble
-      *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
+    for (int r = 0; r < STRIP_ROWS; r++) {
+      int sy = y + r - shiftY;
+      if (sy < 0 || sy >= H) {
+        for (int x = 0; x < W; x++) *dst++ = black;
+        continue;
+      }
+      const uint8_t* src = fb + (size_t)sy * (W / 2);
+      for (int x = 0; x < W; x += 2) {
+        int sx = x - shiftX;
+        if (sx < 0 || sx >= W) {
+          *dst++ = black;
+          *dst++ = black;
+        } else {
+          uint8_t two = src[sx / 2];
+          *dst++ = palette565[two >> 4];    // first pixel: high nibble
+          *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
+        }
+      }
     }
     lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
   }
   lcd.endWrite();
+}
+
+// Every AMOLED_REFRESH_MS: black - white - black over the whole screen,
+// then the picture comes back moved to the next pixel-shift position.
+static void amoledRefresh() {
+  static const int8_t ORBIT[][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}, {-2, 2},
+                                    {-2, 0}, {-2, -2}, {0, -2}, {2, -2}};
+  static uint8_t step = 0;
+  lcd.fillScreen(0x0000);
+  delay(150);
+  lcd.fillScreen(0xFFFF);
+  delay(150);
+  lcd.fillScreen(0x0000);
+  delay(150);
+  step = (step + 1) % (sizeof(ORBIT) / sizeof(ORBIT[0]));
+  shiftX = ORBIT[step][0];
+  shiftY = ORBIT[step][1];
 }
 
 // ---------------------------------------------------------------------------
@@ -1773,6 +1809,14 @@ void loop() {
   if (face != FACE_CLOCK && millis() - lastActivityMs > IDLE_TO_CLOCK_MS) {
     face = FACE_CLOCK;
   }
+
+#if AMOLED_REFRESH_MS > 0
+  static uint32_t lastRefresh = 0;
+  if (millis() - lastRefresh >= AMOLED_REFRESH_MS) {
+    lastRefresh = millis();
+    amoledRefresh();
+  }
+#endif
 
   static uint32_t lastDraw = 0;
   if (millis() - lastDraw >= 40) {
