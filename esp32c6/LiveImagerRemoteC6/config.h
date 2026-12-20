@@ -8,6 +8,9 @@
 // Name shown in the phone's Bluetooth list.
 #define BT_DEVICE_NAME "LiveImager Remote"
 
+// Main colour of the screens (0xRRGGBB): gold amber.
+#define GOLD_AMBER 0xF7B32BUL
+
 // ---- Display (CO5300, QSPI) -----------------------------------------------
 #define PIN_LCD_CS   15
 #define PIN_LCD_SCLK 0

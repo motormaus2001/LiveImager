@@ -20,6 +20,8 @@
  *
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
+ *  - Double tap (not on a button): pause the music and start Siri.
+ *  - Battery: bar along the top edge. Colour: gold amber (config.h).
  *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
  *    without a new song title (see config.h).
@@ -139,7 +141,7 @@ enum : int {
 };
 static uint32_t PALETTE[16] = {
     0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF6B4A,
-    0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, 0xFFC107, 0x3A2C08, 0x000000};
+    0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, GOLD_AMBER, 0x312306, 0x000000};
 
 // RGB565 (byte-swapped, as the panel expects) for each palette entry.
 static uint16_t palette565[16];
@@ -368,6 +370,8 @@ static const int BTN_NEXT_INDEX = 2;
 static const int BTN_PREV_INDEX = 1;
 
 // Volume is only on the side buttons (not on screen).
+static constexpr uint16_t USAGE_PAUSE = 0x00B1;
+static constexpr uint16_t USAGE_SIRI = 0x00CF;  // Voice Command
 static constexpr uint16_t USAGE_VOLUP = 0x00E9;
 static constexpr uint16_t USAGE_VOLDN = 0x00EA;
 
@@ -566,7 +570,13 @@ static void setTrack(const char* title, const char* artist) {
 }
 
 // AMS notification: [EntityID, AttributeID, Flags, UTF-8 value...]
+static volatile int8_t phonePlaying = -1;  // iPhone: 1 playing, 0 paused, -1 unknown
+
 static void onAmsEntityUpdate(NimBLERemoteCharacteristic*, uint8_t* d, size_t len, bool) {
+  if (len >= 4 && d[0] == 0 && d[1] == 1) {  // Player: PlaybackInfo "state,rate,time"
+    phonePlaying = (d[3] == '1' || d[3] == '2' || d[3] == '3') ? 1 : 0;
+    return;
+  }
   if (len < 3 || d[0] != 2) return;  // 2 = Track entity
   char text[96];
   toDisplayText(d + 3, len - 3, text, sizeof(text));
@@ -782,6 +792,8 @@ static void discoverPhoneServices() {
     if (upd && upd->subscribe(true, onAmsEntityUpdate)) {
       const uint8_t track[] = {2, 0, 2};  // Track entity: Artist, Title
       upd->writeValue(track, sizeof(track), true);
+      const uint8_t player[] = {0, 1};  // Player entity: PlaybackInfo
+      upd->writeValue(player, sizeof(player), true);
       Serial.println("Apple Media Service: subscribed to song title");
     }
   } else {
@@ -843,6 +855,7 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     ancsBusy = false;
     ancsHead = ancsTail = 0;
     setTrack("", "");
+    phonePlaying = -1;
     Serial.printf("Disconnected (reason %d), advertising again\n", reason);
   }
 
@@ -1001,23 +1014,14 @@ static int pageAccent() { return face == FACE_BRIGHTNESS ? C_ACCENT : C_AMBER; }
 static const lgfx::IFont* const FONT_BODY = &lgfx::fonts::FreeSans18pt7b;
 
 // Battery symbol + percent at the top edge (only with a battery fitted).
+// Battery: thin bar along the top edge, filled left to right (0..100 %).
+static constexpr int BATT_BAR_H = 10;
 static void drawBattery() {
   if (batteryPercent < 0) return;
-  char txt[8];
-  snprintf(txt, sizeof(txt), "%d%%", batteryPercent);
-  bool body = (face == FACE_AUDIO);  // page 1: iPhone body text size
-  cv.setFont(body ? FONT_BODY : &lgfx::fonts::FreeSansBold9pt7b);
-  int tw = cv.textWidth(txt);
-  int bw = body ? 44 : 30, bh = body ? 22 : 15, gap = 8;
-  int x = CX - (bw + 3 + gap + tw) / 2, y = body ? 30 : 22;
-  int col = batteryCharging ? pageAccent() : (batteryPercent <= 20 ? C_WARN : C_PLAY);
-  cv.drawRoundRect(x, y - bh / 2, bw, bh, 3, C_DIM);
-  cv.fillRect(x + bw, y - 3, 3, 6, C_DIM);
-  int fw = (bw - 4) * batteryPercent / 100;
-  if (fw > 0) cv.fillRect(x + 2, y - bh / 2 + 2, fw, bh - 4, col);
-  cv.setTextColor(batteryCharging ? pageAccent() : C_DIM);
-  cv.setTextDatum(lgfx::textdatum::middle_left);
-  cv.drawString(txt, x + bw + 3 + gap, y);
+  int col = batteryCharging ? C_PLAY : (batteryPercent <= 20 ? C_WARN : C_AMBER);
+  cv.fillRect(0, 0, W, BATT_BAR_H, C_RING);
+  int fw = W * batteryPercent / 100;
+  if (fw > 0) cv.fillRect(0, 0, fw, BATT_BAR_H, col);
 }
 
 static void drawFlash() {
@@ -1084,7 +1088,7 @@ static uint32_t appColour(const char* app) {
   for (auto a : GREEN) if (!strcmp(app, a)) return 0x34C759;
   for (auto a : BLUE) if (!strcmp(app, a)) return 0x0A84FF;
   for (auto a : RED) if (!strcmp(app, a)) return 0xFF375F;
-  return 0xFFC107;  // amber
+  return GOLD_AMBER;
 }
 
 static bool notifIsCall() { return shown.category == 1 && shown.uid != 0; }
@@ -1175,8 +1179,10 @@ static void notificationTap(int x, int y) {
 static void drawPairingScreen() {
   float pulse = 0.5f + 0.5f * sinf(millis() / 300.0f);
   uint8_t b = 60 + (uint8_t)(150 * pulse);
-  // pulsing amber ring (0xFFC107 scaled by b)
-  setPaletteEntry(C_PULSE, ((uint32_t)b << 16) | ((uint32_t)(b * 193 / 255) << 8) | (b * 7 / 255));
+  // pulsing gold-amber ring (GOLD_AMBER scaled by b)
+  setPaletteEntry(C_PULSE, (((GOLD_AMBER >> 16) & 0xFF) * b / 255) << 16 |
+                               (((GOLD_AMBER >> 8) & 0xFF) * b / 255) << 8 |
+                               ((GOLD_AMBER & 0xFF) * b / 255));
   cv.fillArc(CX, CY, 239, 226, 0, 360, C_PULSE);
 
   cv.fillCircle(CX, 184, 64, C_AMBER_BG);
@@ -1191,7 +1197,6 @@ static void drawPairingScreen() {
   cv.drawString("Phone > Bluetooth >", CX, 336);
   cv.setTextColor(C_AMBER);
   cv.drawString(BT_DEVICE_NAME, CX, 382);
-  drawBattery();
 }
 
 static void drawAudioFace() {
@@ -1216,7 +1221,6 @@ static void drawAudioFace() {
   // connection indicator
   cv.fillCircle(60, 420, 24, C_BTN);
   drawBtRune(58, 420, 26, bleSecure ? C_AMBER : C_WARN, 3);
-  drawBattery();
 }
 
 // ---- Clock page, styled like the iOS Lock Screen (amber) -------------------
@@ -1272,7 +1276,6 @@ static void drawNowPlayingCard() {
 }
 
 static void drawClockFace() {
-  drawBattery();
   cv.setTextSize(1);
   cv.setTextDatum(lgfx::textdatum::middle_center);
 
@@ -1326,7 +1329,6 @@ static void drawSun(int x, int y, int r, int col) {
 }
 
 static void drawBrightnessFace() {
-  drawBattery();
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.setTextSize(1);
   drawSun(CX, 90, 18, C_AMBER);
@@ -1368,6 +1370,7 @@ static void render() {
   else if (face == FACE_AUDIO) drawAudioFace();
   else if (face == FACE_CLOCK) drawClockFace();
   else drawBrightnessFace();
+  drawBattery();
   drawFlash();
   pushFrame();
 }
@@ -1422,6 +1425,33 @@ static void pressButtonVisual(int index, uint32_t ms) {
   litUntilMs = millis() + ms;
 }
 
+// Double tap anywhere (not on a button): pause the music and start Siri.
+static constexpr uint32_t DOUBLE_TAP_MS = 350;
+static bool tapPending = false;  // first tap waiting for a second one
+static uint32_t tapAt = 0;
+static int tapX = 0, tapY = 0;
+
+static void doubleTap() {
+  if (!bleConnected || !mediaInput) {
+    flash("Not connected");
+    return;
+  }
+  // Pause: on iPhone the player state is known, so Play/Pause only when
+  // playing; otherwise send the plain Pause key.
+  if (phonePlaying == 1) sendMediaKey(BUTTONS[BTN_PLAY_INDEX].usage);
+  else if (phonePlaying != 0) sendMediaKey(USAGE_PAUSE);
+  delay(100);
+  // Siri: Voice Command key, held briefly.
+  uint8_t press[2] = {(uint8_t)(USAGE_SIRI & 0xFF), (uint8_t)(USAGE_SIRI >> 8)};
+  mediaInput->setValue(press, sizeof(press));
+  mediaInput->notify();
+  delay(150);
+  uint8_t release[2] = {0, 0};
+  mediaInput->setValue(release, sizeof(release));
+  mediaInput->notify();
+  flash("Siri", 1500);
+}
+
 // Circle gesture: the finger's direction of travel is sampled every
 // CIRCLE_STEP pixels and the change of direction is added up. One full
 // circle turns the direction by 2*pi (positive = clockwise on the screen,
@@ -1442,6 +1472,11 @@ static void handleTouch() {
 
   int x, y;
   uint32_t now = millis();
+  // A single tap on the clock acts only when no second tap follows.
+  if (tapPending && !down && now - tapAt >= DOUBLE_TAP_MS) {
+    tapPending = false;
+    if (face == FACE_CLOCK && !notifVisible) face = FACE_AUDIO;
+  }
   bool touching = readTouch(x, y);
   if (touching) lastSeen = now;
   // Ignore single missed reads while the finger is still down.
@@ -1551,9 +1586,19 @@ static void handleTouch() {
     static char msg[24];
     snprintf(msg, sizeof(msg), "Brightness %d%%", brightnessPct);
     flash(msg, 800);
-  } else if (face == FACE_CLOCK && !held && abs(dx) < 30 && abs(dy) < 30 && pathLen < 60) {
-    // Tap on the clock: back to the media page.
-    face = FACE_AUDIO;
+  } else if (!held && pressedButton < 0 && abs(dx) < 30 && abs(dy) < 30 && pathLen < 60) {
+    // Plain tap (not on a button). Two quick taps = double tap.
+    // A single tap on the clock goes back to the media page (see above).
+    if (tapPending && downAt - tapAt < DOUBLE_TAP_MS && abs(sx - tapX) < 80 &&
+        abs(sy - tapY) < 80) {
+      tapPending = false;
+      doubleTap();
+    } else {
+      tapPending = true;
+      tapAt = now;
+      tapX = sx;
+      tapY = sy;
+    }
   } else if (pressedButton >= 0 && !held) {
     sendMediaKey(BUTTONS[pressedButton].usage);
     pressButtonVisual(pressedButton, 200);

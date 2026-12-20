@@ -11,7 +11,9 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 * After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause, **hold PWR for 2 s = switch off** (lowest power; a short press of PWR switches it on again). Hold + or − to repeat.
-* **Battery:** the charge level is shown at the top and sent to the phone as the Bluetooth battery level.
+* **Battery:** a bar along the top edge of the screen, filled from left (0 %) to right (100 %): gold amber, red at 20 % or less, green while charging. The level is also sent to the phone as the Bluetooth battery level.
+* **Double tap** anywhere that is not a button: **pauses the music and starts Siri** (iPhone).
+* **Colour:** all amber parts are now **gold amber** (`GOLD_AMBER` in `config.h`).
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app.
 
 > The ESP32-C6 has Bluetooth Low Energy only (no Classic Bluetooth), so it cannot receive
