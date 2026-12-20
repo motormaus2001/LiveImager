@@ -5,7 +5,7 @@
  *  - Advertises over Bluetooth LE so the phone can find it and pair.
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute, sent to the phone as a BLE media remote (HID).
- *  - Face 3 "Clock" (iOS Lock Screen style, amber): date, large time and a
+ *  - Face 3 "Clock" (iOS Lock Screen style, amber): tall time and a
  *    "Now Playing" card. Swipe left = next song, swipe right = previous
  *    song. Circle clockwise / counter-clockwise = next / previous page.
  *    Tap = back to the media page.
@@ -21,7 +21,8 @@
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
  *  - Double tap (not on a button): pause the music and start Siri.
- *  - Battery: bar along the top edge (green / yellow / red).
+ *  - Battery: bar along the top edge (green / yellow / red), animated
+ *    from left to right while charging.
  *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
  *    without a new song title (see config.h).
@@ -38,7 +39,6 @@
 #define XPOWERS_CHIP_AXP2101
 #include <XPowersLib.h>
 #include <LovyanGFX.hpp>
-#include "clock_font.h"
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 #include <Preferences.h>
@@ -49,6 +49,9 @@
 #include <time.h>
 #include "config.h"
 #include "ui_types.h"
+#include "clock_font.h"
+#include "title_font.h"
+#include "artist_font.h"
 
 #if !defined(LGFX_USE_QSPI)
 #error "This sketch needs QSPI support (ESP32 Arduino core 3.x)."
@@ -1024,6 +1027,15 @@ static void drawBattery() {
   cv.fillRect(0, 0, W, BATT_BAR_H, C_RING);
   int fw = W * batteryPercent / 100;
   if (fw > 0) cv.fillRect(0, 0, fw, BATT_BAR_H, col);
+  if (batteryCharging) {
+    // Charging animation: the bar keeps filling from the current level to
+    // the right end (1.5 s), with a white spark at the moving front.
+    uint32_t phase = millis() % 1500;
+    int from = fw >= W - 12 ? 0 : fw;  // when (nearly) full: run over the whole bar
+    int front = from + (int)((W - from) * phase / 1500);
+    if (from > 0 && front > from) cv.fillRect(from, 0, front - from, BATT_BAR_H, col);
+    cv.fillRect(front - 6, 0, 6, BATT_BAR_H, C_TEXT);
+  }
 }
 
 static void drawFlash() {
@@ -1225,9 +1237,45 @@ static void drawAudioFace() {
   drawBtRune(58, 420, 26, bleSecure ? C_AMBER : C_WARN, 3);
 }
 
+// ---- Big fonts: drawn here as runs of pixels (respects the clip rect) ------
+static int bigTextWidth(const BigFont* f, const char* s) {
+  int w = 0;
+  for (; *s; s++) {
+    uint8_t c = (uint8_t)*s;
+    if (c >= f->first && c <= f->last) w += f->glyphs[c - f->first].advance;
+  }
+  return w;
+}
+
+// x = left edge of the text, baseline = y of the baseline.
+static void drawBigText(const BigFont* f, const char* s, int x, int baseline, int col) {
+  for (; *s; s++) {
+    uint8_t c = (uint8_t)*s;
+    if (c < f->first || c > f->last) continue;
+    const BigGlyph& g = f->glyphs[c - f->first];
+    if (x + g.xo < W && x + g.xo + g.w > 0) {
+      const uint8_t* bm = f->bitmap + g.offset;
+      uint32_t bit = 0;
+      for (int yy = 0; yy < g.h; yy++) {
+        int run = -1;
+        for (int xx = 0; xx < g.w; xx++, bit++) {
+          bool on = bm[bit >> 3] & (0x80 >> (bit & 7));
+          if (on && run < 0) run = xx;
+          if (!on && run >= 0) {
+            cv.drawFastHLine(x + g.xo + run, baseline + g.yo + yy, xx - run, col);
+            run = -1;
+          }
+        }
+        if (run >= 0) cv.drawFastHLine(x + g.xo + run, baseline + g.yo + yy, g.w - run, col);
+      }
+    }
+    x += g.advance;
+  }
+}
+
 // ---- Clock page, styled like the iOS Lock Screen (amber) -------------------
 // Date line, very large time, and a "Now Playing" card with the song.
-static constexpr int CARD_X = 16, CARD_Y = 256, CARD_W = 448, CARD_H = 210;
+static constexpr int CARD_X = 16, CARD_Y = 228, CARD_W = 448, CARD_H = 244;
 static constexpr int TITLE_X = 42, TITLE_W = 396;
 static constexpr int TICKER_SPEED = 50;  // pixels per second
 
@@ -1250,68 +1298,52 @@ static void drawNowPlayingCard() {
   cv.setTextDatum(lgfx::textdatum::middle_left);
   cv.setFont(&lgfx::fonts::FreeSansBold12pt7b);
   cv.setTextColor(C_AMBER);
-  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 36);
+  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 34);
 
   // Title: scrolls right-to-left when it is too long for the card.
-  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
-  cv.setTextColor(title[0] ? C_TEXT : C_DIM);
+  // tall font, see title_font.h
+  int titleCol = title[0] ? C_TEXT : C_DIM;
   const char* shown = title[0] ? title : "Not playing";
-  int tw = cv.textWidth(shown);
-  int ty = CARD_Y + 102;
-  cv.setClipRect(TITLE_X, ty - 34, TITLE_W, 68);
+  int tw = bigTextWidth(&TitleFont, shown);
+  int ty = CARD_Y + 120;  // baseline
+  cv.setClipRect(TITLE_X, ty - 46, TITLE_W, 62);
   if (tw <= TITLE_W) {
-    cv.drawString(shown, TITLE_X, ty);
+    drawBigText(&TitleFont, shown, TITLE_X, ty, titleCol);
   } else {
     uint32_t travel = tw + TITLE_W;
     uint32_t off = ((millis() - trackShownAt) * TICKER_SPEED / 1000) % travel;
-    cv.drawString(shown, TITLE_X + TITLE_W - (int)off, ty);
+    drawBigText(&TitleFont, shown, TITLE_X + TITLE_W - (int)off, ty, titleCol);
   }
   cv.clearClipRect();
 
   if (artist[0]) {
-    cv.setFont(&lgfx::fonts::FreeSans18pt7b);
-    cv.setTextColor(C_AMBER);
-    cv.setClipRect(TITLE_X, CARD_Y + 136, TITLE_W, 56);
-    cv.drawString(artist, TITLE_X, CARD_Y + 164);
+    int ay = CARD_Y + 196;  // baseline
+    cv.setClipRect(TITLE_X, ay - 34, TITLE_W, 46);
+    drawBigText(&ArtistFont, artist, TITLE_X, ay, C_AMBER);
     cv.clearClipRect();
   }
 }
 
 static void drawClockFace() {
-  cv.setTextSize(1);
-  cv.setTextDatum(lgfx::textdatum::middle_center);
-
-  char buf[40];
+  char buf[16];
   struct tm t = {};
   if (timeValid) {
     time_t now = time(nullptr);
     gmtime_r(&now, &t);
-  }
-
-  // Date line (iOS: "Thursday, 17 December")
-  cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
-  if (timeValid) {
-    strftime(buf, sizeof(buf), "%A, %d %B", &t);
-    if (cv.textWidth(buf) > 430) strftime(buf, sizeof(buf), "%a, %d %b", &t);
-    cv.setTextColor(C_AMBER);
-  } else {
-    strlcpy(buf, bleConnected ? "Waiting for time" : "Connect phone", sizeof(buf));
-    cv.setTextColor(C_DIM);
-  }
-  cv.drawString(buf, CX, 66);
-
-  // Very large time
-  cv.setFont(&ClockDigits);
-  cv.setTextDatum(lgfx::textdatum::baseline_center);
-  if (timeValid) {
     strftime(buf, sizeof(buf), "%H:%M", &t);
-    cv.setTextColor(C_AMBER);
   } else {
     strlcpy(buf, "00:00", sizeof(buf));
-    cv.setTextColor(C_GHOST);
   }
-  cv.drawString(buf, CX, 236);
-
+  // Very large, tall time (see clock_font.h), baseline at y = 208.
+  int tw = bigTextWidth(&ClockDigits, buf);
+  drawBigText(&ClockDigits, buf, CX - tw / 2, 208, timeValid ? C_AMBER : C_GHOST);
+  if (!timeValid) {
+    cv.setTextSize(1);
+    cv.setTextDatum(lgfx::textdatum::middle_center);
+    cv.setFont(FONT_BODY);
+    cv.setTextColor(C_TEXT);
+    cv.drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, 116);
+  }
   drawNowPlayingCard();
 }
 
