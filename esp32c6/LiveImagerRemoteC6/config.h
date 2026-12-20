@@ -11,6 +11,11 @@
 // Main colour of the screens (0xRRGGBB): gold amber.
 #define GOLD_AMBER 0xF7B32BUL
 
+// How the double tap starts Siri on the iPhone:
+// 1 = Voice Command key held 1 s, 2 = Home key held 1.5 s, 3 = both.
+// If Siri does not start, try 2.
+#define SIRI_METHOD 1
+
 // ---- Display (CO5300, QSPI) -----------------------------------------------
 #define PIN_LCD_CS   15
 #define PIN_LCD_SCLK 0

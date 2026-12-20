@@ -21,7 +21,7 @@
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
  *  - Double tap (not on a button): pause the music and start Siri.
- *  - Battery: bar along the top edge. Colour: gold amber (config.h).
+ *  - Battery: bar along the top edge (green / yellow / red).
  *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
  *    without a new song title (see config.h).
@@ -137,11 +137,11 @@ static LGFX_Sprite cv(&lcd);  // 480x480 frame buffer, 4-bit palette (113 KB)
 // Palette (16 colours). Drawing uses these index numbers.
 enum : int {
   C_BG, C_RING, C_BTN, C_ACCENT, C_PLAY, C_TEXT, C_DIM, C_WARN,
-  C_PLAY_BG, C_FLASH_BG, C_PAIR_BG, C_GHOST, C_PULSE, C_AMBER, C_AMBER_BG, C_APP
+  C_PLAY_BG, C_FLASH_BG, C_YELLOW, C_GHOST, C_PULSE, C_AMBER, C_AMBER_BG, C_APP
 };
 static uint32_t PALETTE[16] = {
-    0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF6B4A,
-    0x1E3B2C, 0x101828, 0x14213D, 0x30384A, 0x3D7BFF, GOLD_AMBER, 0x312306, 0x000000};
+    0x000000, 0x1A1F2B, 0x232A38, 0x3D7BFF, 0x2ECC71, 0xFFFFFF, 0x7A8394, 0xFF3B30,
+    0x1E3B2C, 0x101828, 0xFFD60A, 0x30384A, 0x3D7BFF, GOLD_AMBER, 0x312306, 0x000000};
 
 // RGB565 (byte-swapped, as the panel expects) for each palette entry.
 static uint16_t palette565[16];
@@ -372,6 +372,7 @@ static const int BTN_PREV_INDEX = 1;
 // Volume is only on the side buttons (not on screen).
 static constexpr uint16_t USAGE_PAUSE = 0x00B1;
 static constexpr uint16_t USAGE_SIRI = 0x00CF;  // Voice Command
+static constexpr uint16_t USAGE_HOME = 0x0040;  // Menu = Home on iOS
 static constexpr uint16_t USAGE_VOLUP = 0x00E9;
 static constexpr uint16_t USAGE_VOLDN = 0x00EA;
 
@@ -1015,10 +1016,11 @@ static const lgfx::IFont* const FONT_BODY = &lgfx::fonts::FreeSans18pt7b;
 
 // Battery symbol + percent at the top edge (only with a battery fitted).
 // Battery: thin bar along the top edge, filled left to right (0..100 %).
+// Green 30-100 %, yellow 11-29 %, red 0-10 %.
 static constexpr int BATT_BAR_H = 10;
 static void drawBattery() {
   if (batteryPercent < 0) return;
-  int col = batteryCharging ? C_PLAY : (batteryPercent <= 20 ? C_WARN : C_AMBER);
+  int col = batteryPercent >= 30 ? C_PLAY : (batteryPercent >= 11 ? C_YELLOW : C_WARN);
   cv.fillRect(0, 0, W, BATT_BAR_H, C_RING);
   int fw = W * batteryPercent / 100;
   if (fw > 0) cv.fillRect(0, 0, fw, BATT_BAR_H, col);
@@ -1431,6 +1433,27 @@ static bool tapPending = false;  // first tap waiting for a second one
 static uint32_t tapAt = 0;
 static int tapX = 0, tapY = 0;
 
+// Start Siri on the iPhone. SIRI_METHOD (config.h):
+// 1 = Voice Command key (like the microphone key of an Apple keyboard),
+// 2 = hold the Home key (like holding the Home button), 3 = both.
+static void holdConsumerKey(uint16_t usage, uint32_t ms) {
+  uint8_t press[2] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8)};
+  mediaInput->setValue(press, sizeof(press));
+  mediaInput->notify();
+  delay(ms);
+  uint8_t release[2] = {0, 0};
+  mediaInput->setValue(release, sizeof(release));
+  mediaInput->notify();
+}
+
+static void sendSiri() {
+  if (!bleConnected || !mediaInput) return;
+  Serial.printf("Siri: method %d\n", SIRI_METHOD);
+  if (SIRI_METHOD & 1) holdConsumerKey(USAGE_SIRI, 1000);
+  if (SIRI_METHOD == 3) delay(300);
+  if (SIRI_METHOD & 2) holdConsumerKey(USAGE_HOME, 1500);
+}
+
 static void doubleTap() {
   if (!bleConnected || !mediaInput) {
     flash("Not connected");
@@ -1440,16 +1463,9 @@ static void doubleTap() {
   // playing; otherwise send the plain Pause key.
   if (phonePlaying == 1) sendMediaKey(BUTTONS[BTN_PLAY_INDEX].usage);
   else if (phonePlaying != 0) sendMediaKey(USAGE_PAUSE);
-  delay(100);
-  // Siri: Voice Command key, held briefly.
-  uint8_t press[2] = {(uint8_t)(USAGE_SIRI & 0xFF), (uint8_t)(USAGE_SIRI >> 8)};
-  mediaInput->setValue(press, sizeof(press));
-  mediaInput->notify();
-  delay(150);
-  uint8_t release[2] = {0, 0};
-  mediaInput->setValue(release, sizeof(release));
-  mediaInput->notify();
-  flash("Siri", 1500);
+  flash("Siri", 2500);
+  render();  // show "Siri" while the key is held
+  sendSiri();
 }
 
 // Circle gesture: the finger's direction of travel is sampled every
