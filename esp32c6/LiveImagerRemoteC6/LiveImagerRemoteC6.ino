@@ -5,7 +5,7 @@
  *  - Advertises over Bluetooth LE so the phone can find it and pair.
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute, sent to the phone as a BLE media remote (HID).
- *  - Face 3 "Clock" (iOS Lock Screen style, amber): tall time and a
+ *  - Face 3 "Clock" (iOS Lock Screen style, amber): large time and a
  *    "Now Playing" card. Swipe left = next song, swipe right = previous
  *    song. Circle clockwise / counter-clockwise = next / previous page.
  *    Tap = back to the media page.
@@ -21,8 +21,9 @@
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
  *  - Double tap (not on a button): pause the music and start Siri.
- *  - Battery: bar along the top edge (green / yellow / red), animated
- *    from left to right while charging.
+ *  - Battery: centred bar along the top edge (width = charge level,
+ *    green / yellow / red), animated while charging. Symbol and percentage
+ *    on the brightness page.
  *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
  *    without a new song title (see config.h).
@@ -50,8 +51,6 @@
 #include "config.h"
 #include "ui_types.h"
 #include "clock_font.h"
-#include "title_font.h"
-#include "artist_font.h"
 
 #if !defined(LGFX_USE_QSPI)
 #error "This sketch needs QSPI support (ESP32 Arduino core 3.x)."
@@ -1018,23 +1017,57 @@ static int pageAccent() { return face == FACE_BRIGHTNESS ? C_ACCENT : C_AMBER; }
 static const lgfx::IFont* const FONT_BODY = &lgfx::fonts::FreeSans18pt7b;
 
 // Battery symbol + percent at the top edge (only with a battery fitted).
-// Battery: thin bar along the top edge, filled left to right (0..100 %).
-// Green 30-100 %, yellow 11-29 %, red 0-10 %.
+// Battery colour: green 30-100 %, yellow 11-29 %, red 0-10 %.
+static int batteryColour() {
+  return batteryPercent >= 30 ? C_PLAY : (batteryPercent >= 11 ? C_YELLOW : C_WARN);
+}
+
+// Battery: bar along the top edge, centred. Its width is the charge level:
+// 0 % = no bar, 50 % = the middle half, 100 % = the full width.
 static constexpr int BATT_BAR_H = 10;
 static void drawBattery() {
   if (batteryPercent < 0) return;
-  int col = batteryPercent >= 30 ? C_PLAY : (batteryPercent >= 11 ? C_YELLOW : C_WARN);
-  cv.fillRect(0, 0, W, BATT_BAR_H, C_RING);
-  int fw = W * batteryPercent / 100;
-  if (fw > 0) cv.fillRect(0, 0, fw, BATT_BAR_H, col);
+  int col = batteryColour();
+  int half = (W / 2) * batteryPercent / 100;
+  if (half > 0) cv.fillRect(CX - half, 0, half * 2, BATT_BAR_H, col);
   if (batteryCharging) {
-    // Charging animation: the bar keeps filling from the current level to
-    // the right end (1.5 s), with a white spark at the moving front.
+    // Charging animation: the bar keeps growing from the current level out
+    // to both edges (1.5 s), with a white spark at each moving end.
     uint32_t phase = millis() % 1500;
-    int from = fw >= W - 12 ? 0 : fw;  // when (nearly) full: run over the whole bar
-    int front = from + (int)((W - from) * phase / 1500);
-    if (from > 0 && front > from) cv.fillRect(from, 0, front - from, BATT_BAR_H, col);
-    cv.fillRect(front - 6, 0, 6, BATT_BAR_H, C_TEXT);
+    int from = half >= W / 2 - 8 ? 0 : half;  // when (nearly) full: from the middle
+    int grow = from + (int)((W / 2 - from) * phase / 1500);
+    if (grow > from) {
+      cv.fillRect(CX - grow, 0, grow - from, BATT_BAR_H, col);
+      cv.fillRect(CX + from, 0, grow - from, BATT_BAR_H, col);
+    }
+    cv.fillRect(CX - grow, 0, 6, BATT_BAR_H, C_TEXT);
+    cv.fillRect(CX + grow - 6, 0, 6, BATT_BAR_H, C_TEXT);
+  }
+}
+
+// Battery symbol and percentage (brightness page).
+static void drawBatteryStatus(int y) {
+  if (batteryPercent < 0) return;
+  char txt[8];
+  snprintf(txt, sizeof(txt), "%d%%", batteryPercent);
+  cv.setFont(FONT_BODY);
+  cv.setTextSize(1);
+  int tw = cv.textWidth(txt);
+  const int bw = 46, bh = 24, gap = 12, bolt = batteryCharging ? 22 : 0;
+  int x = CX - (bw + 4 + gap + tw + bolt) / 2;
+  int col = batteryColour();
+  cv.drawRoundRect(x, y - bh / 2, bw, bh, 5, C_TEXT);
+  cv.drawRoundRect(x + 1, y - bh / 2 + 1, bw - 2, bh - 2, 4, C_TEXT);
+  cv.fillRoundRect(x + bw + 1, y - 4, 4, 8, 1, C_TEXT);
+  int fw = (bw - 8) * batteryPercent / 100;
+  if (fw > 0) cv.fillRect(x + 4, y - bh / 2 + 4, fw, bh - 8, col);
+  cv.setTextColor(C_TEXT);
+  cv.setTextDatum(lgfx::textdatum::middle_left);
+  cv.drawString(txt, x + bw + 4 + gap, y);
+  if (batteryCharging) {  // lightning bolt
+    int bx = x + bw + 4 + gap + tw + 12, by = y;
+    cv.fillTriangle(bx + 2, by - 13, bx - 6, by + 2, bx + 1, by + 2, C_PLAY);
+    cv.fillTriangle(bx - 1, by - 2, bx + 6, by - 2, bx - 2, by + 13, C_PLAY);
   }
 }
 
@@ -1275,7 +1308,7 @@ static void drawBigText(const BigFont* f, const char* s, int x, int baseline, in
 
 // ---- Clock page, styled like the iOS Lock Screen (amber) -------------------
 // Date line, very large time, and a "Now Playing" card with the song.
-static constexpr int CARD_X = 16, CARD_Y = 228, CARD_W = 448, CARD_H = 244;
+static constexpr int CARD_X = 16, CARD_Y = 256, CARD_W = 448, CARD_H = 210;
 static constexpr int TITLE_X = 42, TITLE_W = 396;
 static constexpr int TICKER_SPEED = 50;  // pixels per second
 
@@ -1298,28 +1331,29 @@ static void drawNowPlayingCard() {
   cv.setTextDatum(lgfx::textdatum::middle_left);
   cv.setFont(&lgfx::fonts::FreeSansBold12pt7b);
   cv.setTextColor(C_AMBER);
-  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 34);
+  cv.drawString("NOW PLAYING", TITLE_X, CARD_Y + 36);
 
   // Title: scrolls right-to-left when it is too long for the card.
-  // tall font, see title_font.h
-  int titleCol = title[0] ? C_TEXT : C_DIM;
+  cv.setFont(&lgfx::fonts::FreeSansBold24pt7b);
+  cv.setTextColor(title[0] ? C_TEXT : C_DIM);
   const char* shown = title[0] ? title : "Not playing";
-  int tw = bigTextWidth(&TitleFont, shown);
-  int ty = CARD_Y + 120;  // baseline
-  cv.setClipRect(TITLE_X, ty - 46, TITLE_W, 62);
+  int tw = cv.textWidth(shown);
+  int ty = CARD_Y + 102;
+  cv.setClipRect(TITLE_X, ty - 34, TITLE_W, 68);
   if (tw <= TITLE_W) {
-    drawBigText(&TitleFont, shown, TITLE_X, ty, titleCol);
+    cv.drawString(shown, TITLE_X, ty);
   } else {
     uint32_t travel = tw + TITLE_W;
     uint32_t off = ((millis() - trackShownAt) * TICKER_SPEED / 1000) % travel;
-    drawBigText(&TitleFont, shown, TITLE_X + TITLE_W - (int)off, ty, titleCol);
+    cv.drawString(shown, TITLE_X + TITLE_W - (int)off, ty);
   }
   cv.clearClipRect();
 
   if (artist[0]) {
-    int ay = CARD_Y + 196;  // baseline
-    cv.setClipRect(TITLE_X, ay - 34, TITLE_W, 46);
-    drawBigText(&ArtistFont, artist, TITLE_X, ay, C_AMBER);
+    cv.setFont(&lgfx::fonts::FreeSans18pt7b);
+    cv.setTextColor(C_AMBER);
+    cv.setClipRect(TITLE_X, CARD_Y + 136, TITLE_W, 56);
+    cv.drawString(artist, TITLE_X, CARD_Y + 164);
     cv.clearClipRect();
   }
 }
@@ -1334,15 +1368,15 @@ static void drawClockFace() {
   } else {
     strlcpy(buf, "00:00", sizeof(buf));
   }
-  // Very large, tall time (see clock_font.h), baseline at y = 208.
+  // Very large time (see clock_font.h), centred above the song card.
   int tw = bigTextWidth(&ClockDigits, buf);
-  drawBigText(&ClockDigits, buf, CX - tw / 2, 208, timeValid ? C_AMBER : C_GHOST);
+  drawBigText(&ClockDigits, buf, CX - tw / 2, 196, timeValid ? C_AMBER : C_GHOST);
   if (!timeValid) {
     cv.setTextSize(1);
     cv.setTextDatum(lgfx::textdatum::middle_center);
     cv.setFont(FONT_BODY);
     cv.setTextColor(C_TEXT);
-    cv.drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, 116);
+    cv.drawString(bleConnected ? "Waiting for time" : "Connect phone", CX, 133);
   }
   drawNowPlayingCard();
 }
@@ -1363,13 +1397,14 @@ static void drawSun(int x, int y, int r, int col) {
 }
 
 static void drawBrightnessFace() {
+  drawBatteryStatus(42);
   cv.setTextDatum(lgfx::textdatum::middle_center);
   cv.setTextSize(1);
-  drawSun(CX, 90, 18, C_AMBER);
+  drawSun(CX, 96, 18, C_AMBER);
 
   cv.setFont(&lgfx::fonts::FreeSansBold18pt7b);
   cv.setTextColor(C_DIM);
-  cv.drawString("Brightness", CX, 152);
+  cv.drawString("Brightness", CX, 156);
 
   char buf[8];
   snprintf(buf, sizeof(buf), "%d%%", brightnessPct);
