@@ -6,18 +6,27 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
 * **Page 1, Media:** amber-coloured square buttons for Previous, Play/Pause and Next, with Mute below. Text uses the iPhone default size (17 pt). Volume is on the side buttons.
-* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the very large time at the top (no date) and a large "Now Playing" card with the song title (scrolls when it is long) and the artist.
+* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the **album cover of the playing song** at the top (the large time when nothing is playing) and a large "Now Playing" card with the song title (scrolls when it is long) and the artist.
 * **On the clock page, swipe left = next song, swipe right = previous song.** A short "Next song" message confirms it. To leave the clock page, tap it (goes to the media page) or **draw a circle**: clockwise = next page, counter-clockwise = previous page.
 * After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** battery symbol and percentage at the top. Drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause, **hold PWR for 2 s = switch off** (lowest power; a short press of PWR switches it on again). Hold + or − to repeat.
-* **Battery:** a bar along the top edge of the screen, **centred, its width is the charge level**: 0 % = no bar, 50 % = the middle half, 100 % = the full width. **Green 30–100 %, yellow 11–29 %, red 0–10 %.** While charging, the bar keeps growing out to both edges, with a white spark at each end. The **Brightness page** also shows the battery symbol and the percentage (with a lightning bolt while charging). The level is also sent to the phone as the Bluetooth battery level.
+* **Battery:** a bar along the top edge of the screen made of **100 segments, one per percent**, lit from the centre outwards: 0 % = no bar, 50 % = the middle half, 100 % = the full width. **Green 30–100 %, yellow 11–29 %, red 0–10 %.** While charging, segment after segment is added at both ends up to 100 %; the newest ones are white. The **Brightness page** also shows the battery symbol and the percentage (with a lightning bolt while charging). The level is also sent to the phone as the Bluetooth battery level.
 * **Double tap** anywhere that is not a button: **pauses the music and starts Siri** (iPhone). Siri is started with the Voice Command key held for 1 s (like the microphone key of an Apple keyboard). If Siri does not start, set `SIRI_METHOD 2` in `config.h` (holds the Home key instead) or `3` (both). On the iPhone, Siri must be on, and **Allow Siri When Locked** must be on if the phone is locked.
 * **Colour:** all amber parts are now **gold amber** (`GOLD_AMBER` in `config.h`).
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app.
 
 > The ESP32-C6 has Bluetooth Low Energy only (no Classic Bluetooth), so it cannot receive
 > Bluetooth audio for its own speaker. It remote-controls the phone's playback.
+
+## Album cover
+
+The clock page shows the cover of the playing song in place of the time. The phone does not send covers over Bluetooth, so the device looks the song up in **Apple's iTunes catalogue** (the same covers as Apple Music) over **Wi-Fi**:
+
+1. Enter your Wi-Fi name and password in `config.h` (`WIFI_SSID`, `WIFI_PASSWORD`; 2.4 GHz only) and flash with the Arduino IDE. The ready-made file from GitHub has no Wi-Fi set, so it shows a music-note picture instead of the cover.
+2. When the song changes, Wi-Fi is switched on, the cover is downloaded (a few seconds), and Wi-Fi is switched off again to save power.
+
+Only the song title and artist are sent to Apple's search. While loading, or if no cover is found, a music note is shown. When nothing is playing, the time is shown.
 
 ## AMOLED screen care
 
