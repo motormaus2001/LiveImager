@@ -48,6 +48,13 @@
 // Re-read the time from the phone this often while connected (ms).
 #define TIME_RESYNC_MS (60UL * 60UL * 1000UL)
 
+// ---- Wi-Fi (album covers on the clock page) ------------------------------------
+// The cover of the playing song is looked up in Apple's iTunes catalogue
+// (the same covers as Apple Music). Leave WIFI_SSID empty to switch this off.
+// Wi-Fi is only switched on for the download (2.4 GHz networks only).
+#define WIFI_SSID     ""
+#define WIFI_PASSWORD ""
+
 // ---- Sleep -------------------------------------------------------------------
 // Go to sleep after this long without a Bluetooth connection (ms).
 // Touching the screen or pressing a button starts the time again.

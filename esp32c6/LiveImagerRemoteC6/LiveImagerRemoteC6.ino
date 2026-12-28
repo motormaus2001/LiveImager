@@ -5,7 +5,9 @@
  *  - Advertises over Bluetooth LE so the phone can find it and pair.
  *  - Face 1 "Audio": touch buttons Play/Pause, Previous, Next, Volume +/-,
  *    Mute, sent to the phone as a BLE media remote (HID).
- *  - Face 3 "Clock" (iOS Lock Screen style, amber): large time and a
+ *  - Face 3 "Clock" (iOS Lock Screen style, amber): the album cover of the
+ *    song (from Apple's catalogue, needs Wi-Fi in config.h; the time when
+ *    nothing plays) and a
  *    "Now Playing" card. Swipe left = next song, swipe right = previous
  *    song. Circle clockwise / counter-clockwise = next / previous page.
  *    Tap = back to the media page.
@@ -43,6 +45,9 @@
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 #include <Preferences.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <math.h>
@@ -164,6 +169,14 @@ static uint16_t stripBuf[W * STRIP_ROWS];
 // refresh (pixel shift), so fixed parts do not burn in. shiftX is even.
 static int shiftX = 0, shiftY = 0;
 
+// Album cover (clock page). Decoded into artBuf as 16-bit colour and laid
+// over the 4-bit frame while it is sent to the panel.
+static constexpr int ART_S = 180, ART_X = CX - ART_S / 2, ART_Y = 48, ART_R = 22;
+static uint16_t* artBuf = nullptr;      // byte-swapped RGB565, ART_S x ART_S
+static volatile bool artValid = false;  // artBuf holds the current song's cover
+static bool artShow = false;            // set by render()
+static uint8_t artInset[ART_S];         // rounded corners: pixels cut per row
+
 static void pushFrame() {
   const uint8_t* fb = (const uint8_t*)cv.getBuffer();
   if (!fb) return;
@@ -173,6 +186,7 @@ static void pushFrame() {
     uint16_t* dst = stripBuf;
     for (int r = 0; r < STRIP_ROWS; r++) {
       int sy = y + r - shiftY;
+      uint16_t* row = dst;
       if (sy < 0 || sy >= H) {
         for (int x = 0; x < W; x++) *dst++ = black;
         continue;
@@ -187,6 +201,14 @@ static void pushFrame() {
           uint8_t two = src[sx / 2];
           *dst++ = palette565[two >> 4];    // first pixel: high nibble
           *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
+        }
+      }
+      if (artShow && sy >= ART_Y && sy < ART_Y + ART_S) {
+        int ay = sy - ART_Y, in = artInset[ay];
+        const uint16_t* a = artBuf + ay * ART_S;
+        for (int ax = in; ax < ART_S - in; ax++) {
+          int ox = ART_X + ax + shiftX;
+          if (ox >= 0 && ox < W) row[ox] = a[ax];
         }
       }
     }
@@ -569,6 +591,161 @@ static void setTrack(const char* title, const char* artist) {
   else
     snprintf(trackLine, sizeof(trackLine), "%s", trackTitle[0] ? trackTitle : trackArtist);
   trackChanged = true;
+  taskEXIT_CRITICAL(&trackMux);
+}
+
+// ---------------------------------------------------------------------------
+// Album cover: looked up in Apple's iTunes catalogue (the same covers as
+// Apple Music) over Wi-Fi when the song changes. Wi-Fi is switched on only
+// for the download.
+// ---------------------------------------------------------------------------
+static char artWant[168] = "";          // "title artist" to look up
+static volatile bool artWantNew = false;
+static uint8_t* artJpg = nullptr;       // downloaded JPEG
+static constexpr size_t ART_JPG_MAX = 48 * 1024;
+static LGFX_Sprite artSprite;
+
+static bool wifiUp() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(100));
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Cover: Wi-Fi not connected");
+    return false;
+  }
+  return true;
+}
+
+static void wifiDown() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+}
+
+static String urlEncode(const char* s) {
+  String o;
+  for (; *s; s++) {
+    char c = *s;
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') o += c;
+    else if (c == ' ') o += '+';
+    else {
+      char b[4];
+      snprintf(b, sizeof(b), "%%%02X", (uint8_t)c);
+      o += b;
+    }
+  }
+  return o;
+}
+
+// Look up the cover and decode it into artBuf. Returns true on success.
+static bool fetchCover(const char* key) {
+  NetworkClientSecure tls;
+  tls.setInsecure();  // public images only; no secrets are sent
+  HTTPClient http;
+  http.setTimeout(8000);
+
+  String url = "https://itunes.apple.com/search?entity=song&limit=1&term=" + urlEncode(key);
+  if (!http.begin(tls, url)) return false;
+  int code = http.GET();
+  String body = code == 200 ? http.getString() : String();
+  http.end();
+  int i = body.indexOf("\"artworkUrl100\":\"");
+  if (i < 0) {
+    Serial.printf("Cover: not found (HTTP %d)\n", code);
+    return false;
+  }
+  i += 17;
+  int j = body.indexOf('"', i);
+  if (j < 0) return false;
+  String art = body.substring(i, j);
+  body = String();
+  char size[16];
+  snprintf(size, sizeof(size), "%dx%dbb", ART_S, ART_S);
+  art.replace("100x100bb", size);
+  if (artWantNew) return false;  // song changed meanwhile
+
+  if (!http.begin(tls, art)) return false;
+  code = http.GET();
+  size_t n = 0;
+  if (code == 200) {
+    auto* st = http.getStreamPtr();
+    int len = http.getSize();
+    uint32_t t0 = millis();
+    while (http.connected() && n < ART_JPG_MAX && (len < 0 || (int)n < len) &&
+           millis() - t0 < 8000) {
+      size_t av = st->available();
+      if (av) n += st->readBytes(artJpg + n, min(av, ART_JPG_MAX - n));
+      else vTaskDelay(pdMS_TO_TICKS(5));
+    }
+  }
+  http.end();
+  if (n < 100 || artWantNew) return false;
+  artSprite.fillScreen(0);
+  bool ok = artSprite.drawJpg(artJpg, n, 0, 0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
+  Serial.printf("Cover: %u bytes, %s\n", (unsigned)n, ok ? "shown" : "decode failed");
+  return ok;
+}
+
+static void artTask(void*) {
+  for (;;) {
+    if (!artWantNew) {
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+    char key[sizeof(artWant)];
+    taskENTER_CRITICAL(&trackMux);
+    strlcpy(key, artWant, sizeof(key));
+    artWantNew = false;
+    taskEXIT_CRITICAL(&trackMux);
+    artValid = false;
+    if (!key[0] || !wifiUp()) continue;
+    bool ok = fetchCover(key);
+    if (ok && !artWantNew) artValid = true;
+    if (!artWantNew) wifiDown();
+  }
+}
+
+static void setupCover() {
+  if (!WIFI_SSID[0]) {
+    Serial.println("Cover: no Wi-Fi set in config.h");
+    return;
+  }
+  artBuf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
+  artJpg = (uint8_t*)heap_caps_malloc(ART_JPG_MAX, MALLOC_CAP_8BIT);
+  if (!artBuf || !artJpg) {
+    Serial.println("Cover: not enough memory");
+    free(artBuf);
+    free(artJpg);
+    artBuf = nullptr;
+    artJpg = nullptr;
+    return;
+  }
+  artSprite.setColorDepth(16);
+  artSprite.setBuffer(artBuf, ART_S, ART_S, 16);
+  for (int y = 0; y < ART_S; y++) {  // rounded corners
+    int d = y < ART_R ? ART_R - y : (y >= ART_S - ART_R ? y - (ART_S - ART_R - 1) : 0);
+    artInset[y] = d ? (uint8_t)lroundf(ART_R - sqrtf((float)(ART_R * ART_R - (d - 0.5f) * (d - 0.5f)))) : 0;
+  }
+  WiFi.mode(WIFI_OFF);
+  xTaskCreate(artTask, "cover", 12288, nullptr, 1, nullptr);
+}
+
+// Runs in loop(): ask for a new cover when the song changes.
+static void checkCoverWanted() {
+  if (!artBuf) return;
+  static uint32_t last = 0;
+  if (millis() - last < 500) return;
+  last = millis();
+  char key[sizeof(artWant)];
+  taskENTER_CRITICAL(&trackMux);
+  if (trackTitle[0] && trackArtist[0]) snprintf(key, sizeof(key), "%s %s", trackTitle, trackArtist);
+  else strlcpy(key, trackTitle, sizeof(key));
+  bool changed = strcmp(key, artWant) != 0;
+  if (changed) {
+    strlcpy(artWant, key, sizeof(artWant));
+    artWantNew = true;
+    artValid = false;
+  }
   taskEXIT_CRITICAL(&trackMux);
 }
 
@@ -1022,26 +1199,36 @@ static int batteryColour() {
   return batteryPercent >= 30 ? C_PLAY : (batteryPercent >= 11 ? C_YELLOW : C_WARN);
 }
 
-// Battery: bar along the top edge, centred. Its width is the charge level:
-// 0 % = no bar, 50 % = the middle half, 100 % = the full width.
+// Battery: bar along the top edge made of 100 segments, one per percent,
+// lit from the centre outwards: 0 % = no bar, 50 % = the middle half,
+// 100 % = the full width.
 static constexpr int BATT_BAR_H = 10;
+static void drawBatterySegments(int count, int col) {
+  int first = 50 - count / 2;
+  for (int i = first; i < first + count; i++) {
+    if (i < 0 || i > 99) continue;
+    int x0 = i * W / 100, x1 = (i + 1) * W / 100;
+    cv.fillRect(x0, 0, x1 - x0 - 1, BATT_BAR_H, col);  // 1-pixel gap
+  }
+}
+
 static void drawBattery() {
   if (batteryPercent < 0) return;
   int col = batteryColour();
-  int half = (W / 2) * batteryPercent / 100;
-  if (half > 0) cv.fillRect(CX - half, 0, half * 2, BATT_BAR_H, col);
+  drawBatterySegments(batteryPercent, col);
   if (batteryCharging) {
-    // Charging animation: the bar keeps growing from the current level out
-    // to both edges (1.5 s), with a white spark at each moving end.
+    // Charging animation: one segment after the other is added at both
+    // ends up to 100 % (1.5 s); the newest ones are white.
     uint32_t phase = millis() % 1500;
-    int from = half >= W / 2 - 8 ? 0 : half;  // when (nearly) full: from the middle
-    int grow = from + (int)((W / 2 - from) * phase / 1500);
-    if (grow > from) {
-      cv.fillRect(CX - grow, 0, grow - from, BATT_BAR_H, col);
-      cv.fillRect(CX + from, 0, grow - from, BATT_BAR_H, col);
+    int from = batteryPercent >= 98 ? 0 : batteryPercent;
+    int count = from + (int)((100 - from) * phase / 1500);
+    if (count > from) drawBatterySegments(count, col);
+    int first = 50 - count / 2;
+    for (int i : {first, first + count - 1}) {
+      if (i < 0 || i > 99) continue;
+      int x0 = i * W / 100, x1 = (i + 1) * W / 100;
+      cv.fillRect(x0, 0, x1 - x0 - 1, BATT_BAR_H, C_TEXT);
     }
-    cv.fillRect(CX - grow, 0, 6, BATT_BAR_H, C_TEXT);
-    cv.fillRect(CX + grow - 6, 0, 6, BATT_BAR_H, C_TEXT);
   }
 }
 
@@ -1358,7 +1545,35 @@ static void drawNowPlayingCard() {
   }
 }
 
+// Music note on a rounded square: shown while the cover is loading or if
+// there is none.
+static void drawCoverPlaceholder() {
+  cv.fillRoundRect(ART_X, ART_Y, ART_S, ART_S, ART_R, C_AMBER_BG);
+  int cx = CX, cy = ART_Y + ART_S / 2;
+  cv.fillEllipse(cx - 30, cy + 34, 20, 15, C_AMBER);
+  cv.fillEllipse(cx + 32, cy + 22, 20, 15, C_AMBER);
+  cv.fillRect(cx - 14, cy - 46, 7, 82, C_AMBER);
+  cv.fillRect(cx + 48, cy - 58, 7, 82, C_AMBER);
+  cv.fillTriangle(cx - 14, cy - 46, cx + 55, cy - 58, cx + 55, cy - 40, C_AMBER);
+  cv.fillTriangle(cx - 14, cy - 46, cx + 55, cy - 40, cx - 14, cy - 28, C_AMBER);
+}
+
+static bool songKnown() {
+  taskENTER_CRITICAL(&trackMux);
+  bool k = trackTitle[0] || trackLine[0];
+  taskEXIT_CRITICAL(&trackMux);
+  return k;
+}
+
 static void drawClockFace() {
+  if (songKnown()) {
+    // Album cover of the song instead of the time. The cover itself is
+    // laid over the frame in pushFrame(); draw the note while there is none.
+    if (!artValid) drawCoverPlaceholder();
+    drawNowPlayingCard();
+    return;
+  }
+  // Nothing playing: the time.
   char buf[16];
   struct tm t = {};
   if (timeValid) {
@@ -1368,7 +1583,6 @@ static void drawClockFace() {
   } else {
     strlcpy(buf, "00:00", sizeof(buf));
   }
-  // Very large time (see clock_font.h), centred above the song card.
   int tw = bigTextWidth(&ClockDigits, buf);
   drawBigText(&ClockDigits, buf, CX - tw / 2, 196, timeValid ? C_AMBER : C_GHOST);
   if (!timeValid) {
@@ -1435,6 +1649,8 @@ static void drawBrightnessFace() {
 
 static void render() {
   cv.fillScreen(C_BG);
+  bool flashing = flashText && millis() <= flashUntilMs;
+  artShow = artBuf && artValid && face == FACE_CLOCK && !notifVisible && !flashing && songKnown();
   if (notifVisible) drawNotification();
   else if (face == FACE_AUDIO) drawAudioFace();
   else if (face == FACE_CLOCK) drawClockFace();
@@ -1798,6 +2014,7 @@ static void goToSleep(bool powerOff) {
   }
 
   // Light sleep until +/KEY or BOOT is pressed.
+  WiFi.mode(WIFI_OFF);
   NimBLEDevice::deinit(true);
   if (pmuOk) pmu.disableALDO3();  // display supply
   if (PIN_BTN_PLUS >= 0) gpio_wakeup_enable((gpio_num_t)PIN_BTN_PLUS, GPIO_INTR_LOW_LEVEL);
@@ -1902,6 +2119,7 @@ void setup() {
   btnMinus.begin();
 
   setupBle();
+  setupCover();
   lastActivityMs = millis();
 }
 
@@ -1913,6 +2131,7 @@ void loop() {
   handleSerial();
   ancsService();
   updateNotification();
+  checkCoverWanted();
   checkSleep();
 
   if (timeSyncPending && (int32_t)(millis() - timeSyncDueMs) >= 0) {
