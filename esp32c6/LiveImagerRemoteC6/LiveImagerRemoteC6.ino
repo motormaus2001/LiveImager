@@ -2137,10 +2137,17 @@ static void handleSerial() {
     char c = Serial.read();
     if (c == '\r' || c == '\n') {
       line[n] = 0;
-      if (n) handleCommand(line);
+      if (n) {
+        Serial.println();  // end the echoed line
+        handleCommand(line);
+      }
       n = 0;
-    } else if (n < sizeof(line) - 1) {
+    } else if ((c == 8 || c == 127) && n > 0) {  // backspace
+      n--;
+      Serial.print("\b \b");
+    } else if (c >= 32 && n < sizeof(line) - 1) {
       line[n++] = c;
+      Serial.write(c);  // echo, so typed text shows in simple terminals
     }
   }
 }

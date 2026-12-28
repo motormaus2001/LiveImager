@@ -24,7 +24,7 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 The clock page shows the cover of the playing song in place of the time. The phone does not send covers over Bluetooth, so the device looks the song up in **Apple's iTunes catalogue** (the same covers as Apple Music) over **Wi-Fi**:
 
 1. Set your Wi-Fi once over USB (works with the ready-made file from GitHub, 2.4 GHz networks only):
-   * Connect the board by USB. Open a serial terminal at **115200 baud**, e.g. the Arduino IDE *Serial Monitor* (set to "Both NL & CR"), or in Chrome <https://espressif.github.io/esptool-js/> → *Console*.
+   * Connect the board by USB. In Chrome or Edge open <https://googlechromelabs.github.io/serial-terminal/>, click **Connect** and choose the board's port. (Close the esptool page first: its console cannot send text, and only one page can use the port.) The Arduino IDE *Serial Monitor* at 115200 baud works too.
    * Type `ssid YourWifiName` and press Enter.
    * Type `pass YourWifiPassword` and press Enter.
    * The setting is kept in the device's flash, also after switching off. `wifi` shows the setting and loads the cover again; `wifi off` removes it.
