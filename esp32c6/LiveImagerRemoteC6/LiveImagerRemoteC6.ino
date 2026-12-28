@@ -166,29 +166,48 @@ static void setPaletteEntry(int i, uint32_t rgb) {
 static constexpr int STRIP_ROWS = 8;  // small, to leave memory for Wi-Fi
 static uint16_t stripBuf[W * STRIP_ROWS];
 
+// Draw the cover JPEG onto the panel, with rounded corners.
+static void drawCoverOnPanel() {
+  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
+  lcd.startWrite();
+  lcd.fillRect(ax0, ay0, ART_S, ART_S, 0);
+  bool ok = lcd.drawJpg(artJpg, artJpgLen, ax0, ay0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
+  for (int y = 0; y < ART_S; y++) {
+    int in = artInset[y];
+    if (!in) continue;
+    lcd.fillRect(ax0, ay0 + y, in, 1, 0);
+    lcd.fillRect(ax0 + ART_S - in, ay0 + y, in, 1, 0);
+  }
+  lcd.endWrite();
+  if (!ok) Serial.println("Cover: picture could not be decoded");
+}
+
 // AMOLED care: the whole picture is moved by a few pixels at every screen
 // refresh (pixel shift), so fixed parts do not burn in. shiftX is even.
 static int shiftX = 0, shiftY = 0;
 
-// Album cover (clock page). Decoded into artBuf as 16-bit colour and laid
-// over the 4-bit frame while it is sent to the panel.
+// Album cover (clock page). The downloaded JPEG is drawn straight onto the
+// panel (no picture buffer: memory is too tight), and pushFrame() then
+// leaves that square alone until the cover is hidden again.
 static constexpr int ART_S = 180, ART_X = CX - ART_S / 2, ART_Y = 48, ART_R = 22;
-static uint16_t* artBuf = nullptr;      // byte-swapped RGB565, ART_S x ART_S
-static volatile bool artValid = false;  // artBuf holds the current song's cover
+static uint8_t* artJpg = nullptr;       // downloaded JPEG of the current song
+static size_t artJpgLen = 0;
+static volatile bool artValid = false;  // artJpg holds the current song's cover
 static bool artShow = false;            // set by render()
+static bool artOnScreen = false;        // cover is on the panel; keep its square
 static uint8_t artInset[ART_S];         // rounded corners: pixels cut per row
 
 static void pushFrame() {
   const uint8_t* fb = (const uint8_t*)cv.getBuffer();
   if (!fb) return;
   const uint16_t black = palette565[C_BG];
-  const uint16_t* art = (artShow && artValid) ? artBuf : nullptr;
+  // Square kept free for the cover (panel coordinates)
+  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
   lcd.startWrite();
   for (int y = 0; y < H; y += STRIP_ROWS) {
     uint16_t* dst = stripBuf;
     for (int r = 0; r < STRIP_ROWS; r++) {
       int sy = y + r - shiftY;
-      uint16_t* row = dst;
       if (sy < 0 || sy >= H) {
         for (int x = 0; x < W; x++) *dst++ = black;
         continue;
@@ -205,16 +224,23 @@ static void pushFrame() {
           *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
         }
       }
-      if (art && sy >= ART_Y && sy < ART_Y + ART_S) {
-        int ay = sy - ART_Y, in = artInset[ay];
-        const uint16_t* a = art + ay * ART_S;
-        for (int ax = in; ax < ART_S - in; ax++) {
-          int ox = ART_X + ax + shiftX;
-          if (ox >= 0 && ox < W) row[ox] = a[ax];
-        }
-      }
     }
-    lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
+    int oy0 = max(y, ay0), oy1 = min(y + STRIP_ROWS, ay0 + ART_S);
+    if (!artOnScreen || oy0 >= oy1) {
+      lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
+      continue;
+    }
+    // This strip crosses the cover: send everything around it.
+    const int clip[4][4] = {{0, y, W, oy0 - y},
+                            {0, oy0, ax0, oy1 - oy0},
+                            {ax0 + ART_S, oy0, W - ax0 - ART_S, oy1 - oy0},
+                            {0, oy1, W, y + STRIP_ROWS - oy1}};
+    for (auto& c : clip) {
+      if (c[2] <= 0 || c[3] <= 0) continue;
+      lcd.setClipRect(c[0], c[1], c[2], c[3]);
+      lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
+    }
+    lcd.clearClipRect();
   }
   lcd.endWrite();
 }
@@ -225,6 +251,7 @@ static void amoledRefresh() {
   static const int8_t ORBIT[][2] = {{0, 0}, {2, 0}, {2, 2}, {0, 2}, {-2, 2},
                                     {-2, 0}, {-2, -2}, {0, -2}, {2, -2}};
   static uint8_t step = 0;
+  artOnScreen = false;  // drawn again after the refresh
   lcd.fillScreen(0x0000);
   delay(150);
   lcd.fillScreen(0xFFFF);
@@ -603,11 +630,8 @@ static void setTrack(const char* title, const char* artist) {
 // ---------------------------------------------------------------------------
 static char artWant[168] = "";          // "title artist" to look up
 static volatile bool artWantNew = false;
-static uint8_t* artJpg = nullptr;       // downloaded JPEG (only while loading)
-static size_t artJpgLen = 0;
 static constexpr size_t ART_JPG_MAX = 40 * 1024;
 static bool coverEnabled = false;
-static LGFX_Sprite artSprite;
 
 // Wi-Fi name and password: set over USB serial ("ssid ...", "pass ...") and
 // kept in flash; config.h gives the starting values.
@@ -724,36 +748,25 @@ static void artTask(void*) {
     artWantNew = false;
     taskEXIT_CRITICAL(&trackMux);
 
-    // Give the old cover's memory back before Wi-Fi starts.
+    // Hide the old cover and give its memory back.
     artValid = false;
-    vTaskDelay(pdMS_TO_TICKS(150));  // let a running screen update finish
-    if (artBuf) {
-      uint16_t* old = artBuf;
-      artBuf = nullptr;
-      free(old);
-    }
+    vTaskDelay(pdMS_TO_TICKS(300));  // let a running screen update finish
+    free(artJpg);
+    artJpg = nullptr;
+    artJpgLen = 0;
     if (!key[0]) continue;
 
     bool ok = wifiUp() && downloadCover(key);
-    if (ok && !artWantNew) {
-      uint16_t* buf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
-      if (buf) {
-        artSprite.setBuffer(buf, ART_S, ART_S, 16);
-        artSprite.fillScreen(0);
-        ok = artSprite.drawJpg(artJpg, artJpgLen, 0, 0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
-        Serial.printf("Cover: %u bytes, %s\n", (unsigned)artJpgLen, ok ? "shown" : "decode failed");
-        if (ok) {
-          artBuf = buf;
-          artValid = true;
-        } else {
-          free(buf);
-        }
-      } else {
-        logHeap("no memory to show the picture");
-      }
+    // A JPEG starts with FF D8.
+    if (ok && artJpgLen > 2 && artJpg[0] == 0xFF && artJpg[1] == 0xD8 && !artWantNew) {
+      Serial.printf("Cover: %u bytes, shown\n", (unsigned)artJpgLen);
+      artValid = true;
+    } else {
+      if (ok) Serial.println("Cover: download is not a picture");
+      free(artJpg);
+      artJpg = nullptr;
+      artJpgLen = 0;
     }
-    free(artJpg);
-    artJpg = nullptr;
   }
 }
 
@@ -765,7 +778,6 @@ static void setupCover() {
     Serial.println("Cover: no Wi-Fi set. Over USB serial type: ssid <name>, then pass <password>");
     return;
   }
-  artSprite.setColorDepth(16);
   for (int y = 0; y < ART_S; y++) {  // rounded corners
     int d = y < ART_R ? ART_R - y : (y >= ART_S - ART_R ? y - (ART_S - ART_R - 1) : 0);
     artInset[y] = d ? (uint8_t)lroundf(ART_R - sqrtf((float)(ART_R * ART_R - (d - 0.5f) * (d - 0.5f)))) : 0;
@@ -1694,7 +1706,8 @@ static void drawBrightnessFace() {
 static void render() {
   cv.fillScreen(C_BG);
   bool flashing = flashText && millis() <= flashUntilMs;
-  artShow = artBuf && artValid && face == FACE_CLOCK && !notifVisible && !flashing && songKnown();
+  artShow = artValid && artJpg && face == FACE_CLOCK && !notifVisible && !flashing && songKnown();
+  if (!artShow) artOnScreen = false;
   if (notifVisible) drawNotification();
   else if (face == FACE_AUDIO) drawAudioFace();
   else if (face == FACE_CLOCK) drawClockFace();
@@ -1702,6 +1715,10 @@ static void render() {
   drawBattery();
   drawFlash();
   pushFrame();
+  if (artShow && !artOnScreen) {
+    drawCoverOnPanel();
+    artOnScreen = true;
+  }
 }
 
 // ---------------------------------------------------------------------------
