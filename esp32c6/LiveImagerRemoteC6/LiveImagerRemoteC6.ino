@@ -32,7 +32,8 @@
  *
  *  Song title: iPhone via Apple Media Service (automatic). Android/apps:
  *  write UTF-8 text to characteristic 7F1E0002-5A7C-4B8E-9F3D-2C6A1B0E4D10.
- *  Serial (115200): "T 2026-12-05 18:30:00" sets the clock by hand.
+ *  Serial (115200): "T 2026-12-05 18:30:00" sets the clock by hand;
+ *  "ssid <name>" and "pass <password>" set the Wi-Fi for album covers.
  *
  *  Libraries: NimBLE-Arduino (>= 2.1), LovyanGFX (>= 1.2), XPowersLib.
  *  Board: "ESP32C6 Dev Module", USB CDC On Boot: Enabled.
@@ -605,10 +606,15 @@ static uint8_t* artJpg = nullptr;       // downloaded JPEG
 static constexpr size_t ART_JPG_MAX = 48 * 1024;
 static LGFX_Sprite artSprite;
 
+// Wi-Fi name and password: set over USB serial ("ssid ...", "pass ...") and
+// kept in flash; config.h gives the starting values.
+static char wifiSsid[33] = WIFI_SSID;
+static char wifiPass[65] = WIFI_PASSWORD;
+
 static bool wifiUp() {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(wifiSsid, wifiPass);
   for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(100));
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("Cover: Wi-Fi not connected");
@@ -706,8 +712,11 @@ static void artTask(void*) {
 }
 
 static void setupCover() {
-  if (!WIFI_SSID[0]) {
-    Serial.println("Cover: no Wi-Fi set in config.h");
+  if (artBuf) return;  // already running
+  if (prefs.isKey("ssid")) prefs.getString("ssid", wifiSsid, sizeof(wifiSsid));
+  if (prefs.isKey("pass")) prefs.getString("pass", wifiPass, sizeof(wifiPass));
+  if (!wifiSsid[0]) {
+    Serial.println("Cover: no Wi-Fi set. Over USB serial type: ssid <name>, then pass <password>");
     return;
   }
   artBuf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
@@ -2062,23 +2071,73 @@ static void checkSleep() {
   }
 }
 
-// Serial: "T YYYY-MM-DD HH:MM:SS"
+// Serial commands (115200 baud, end each line with Enter):
+//   T YYYY-MM-DD HH:MM:SS   set the clock
+//   ssid <Wi-Fi name>       set the Wi-Fi name (for album covers)
+//   pass <Wi-Fi password>   set the Wi-Fi password
+//   wifi                    show the Wi-Fi setting and load the cover again
+//   wifi off                forget the Wi-Fi setting
+static void serialHelp() {
+  Serial.println("Commands:");
+  Serial.println("  T YYYY-MM-DD HH:MM:SS   set the clock");
+  Serial.println("  ssid <Wi-Fi name>       Wi-Fi name for album covers");
+  Serial.println("  pass <Wi-Fi password>   Wi-Fi password");
+  Serial.println("  wifi                    show Wi-Fi setting, load cover again");
+  Serial.println("  wifi off                forget the Wi-Fi setting");
+}
+
+static void wifiChanged() {
+  if (!artBuf) setupCover();
+  taskENTER_CRITICAL(&trackMux);
+  artWant[0] = 0;  // look up the cover of the current song again
+  taskEXIT_CRITICAL(&trackMux);
+}
+
+static void handleCommand(char* line) {
+  int Y, M, D, h, m, s;
+  if ((line[0] == 'T' || line[0] == 't') && line[1] == ' ' &&
+      sscanf(line + 1, " %d-%d-%d %d:%d:%d", &Y, &M, &D, &h, &m, &s) == 6) {
+    uint8_t d[7] = {(uint8_t)(Y & 0xFF), (uint8_t)(Y >> 8), (uint8_t)M,
+                    (uint8_t)D, (uint8_t)h, (uint8_t)m, (uint8_t)s};
+    if (!applyCurrentTime(d, sizeof(d), "serial")) Serial.println("Invalid time");
+  } else if (strncasecmp(line, "ssid ", 5) == 0 && line[5]) {
+    strlcpy(wifiSsid, line + 5, sizeof(wifiSsid));
+    prefs.putString("ssid", wifiSsid);
+    Serial.printf("Wi-Fi name saved: \"%s\". Now type: pass <password>\n", wifiSsid);
+    wifiChanged();
+  } else if (strncasecmp(line, "pass ", 5) == 0) {
+    strlcpy(wifiPass, line + 5, sizeof(wifiPass));
+    prefs.putString("pass", wifiPass);
+    Serial.printf("Wi-Fi password saved (%u characters).\n", (unsigned)strlen(wifiPass));
+    wifiChanged();
+  } else if (strcasecmp(line, "wifi off") == 0) {
+    wifiSsid[0] = wifiPass[0] = 0;
+    prefs.putString("ssid", "");
+    prefs.putString("pass", "");
+    artValid = false;
+    Serial.println("Wi-Fi setting removed. No album covers.");
+  } else if (strcasecmp(line, "wifi") == 0) {
+    if (!wifiSsid[0]) {
+      Serial.println("No Wi-Fi set. Type: ssid <name>, then pass <password>");
+    } else {
+      Serial.printf("Wi-Fi name: \"%s\", password: %u characters.\n", wifiSsid,
+                    (unsigned)strlen(wifiPass));
+      Serial.println("Loading the cover of the current song again (see messages below).");
+      wifiChanged();
+    }
+  } else {
+    serialHelp();
+  }
+}
+
 static void handleSerial() {
-  static char line[40];
+  static char line[112];
   static uint8_t n = 0;
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\r' || c == '\n') {
       line[n] = 0;
-      int Y, M, D, h, m, s;
-      if (n && (line[0] == 'T' || line[0] == 't') &&
-          sscanf(line + 1, " %d-%d-%d %d:%d:%d", &Y, &M, &D, &h, &m, &s) == 6) {
-        uint8_t d[7] = {(uint8_t)(Y & 0xFF), (uint8_t)(Y >> 8), (uint8_t)M,
-                        (uint8_t)D, (uint8_t)h, (uint8_t)m, (uint8_t)s};
-        if (!applyCurrentTime(d, sizeof(d), "serial")) Serial.println("Invalid time");
-      } else if (n) {
-        Serial.println("Use: T YYYY-MM-DD HH:MM:SS");
-      }
+      if (n) handleCommand(line);
       n = 0;
     } else if (n < sizeof(line) - 1) {
       line[n++] = c;

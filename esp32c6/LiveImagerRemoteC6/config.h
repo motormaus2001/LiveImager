@@ -50,7 +50,9 @@
 
 // ---- Wi-Fi (album covers on the clock page) ------------------------------------
 // The cover of the playing song is looked up in Apple's iTunes catalogue
-// (the same covers as Apple Music). Leave WIFI_SSID empty to switch this off.
+// (the same covers as Apple Music). Easiest: set name and password over USB
+// serial (115200 baud): "ssid <name>", then "pass <password>"; they are kept
+// in flash. The values here are only used until then.
 // Wi-Fi is only switched on for the download (2.4 GHz networks only).
 #define WIFI_SSID     ""
 #define WIFI_PASSWORD ""
