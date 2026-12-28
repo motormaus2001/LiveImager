@@ -163,7 +163,7 @@ static void setPaletteEntry(int i, uint32_t rgb) {
 
 // Send the 4-bit frame buffer to the panel. It is converted to 16-bit colour
 // here in strips, because the AMOLED driver cannot take 4-bit data directly.
-static constexpr int STRIP_ROWS = 16;
+static constexpr int STRIP_ROWS = 8;  // small, to leave memory for Wi-Fi
 static uint16_t stripBuf[W * STRIP_ROWS];
 
 // AMOLED care: the whole picture is moved by a few pixels at every screen
@@ -182,6 +182,7 @@ static void pushFrame() {
   const uint8_t* fb = (const uint8_t*)cv.getBuffer();
   if (!fb) return;
   const uint16_t black = palette565[C_BG];
+  const uint16_t* art = (artShow && artValid) ? artBuf : nullptr;
   lcd.startWrite();
   for (int y = 0; y < H; y += STRIP_ROWS) {
     uint16_t* dst = stripBuf;
@@ -204,9 +205,9 @@ static void pushFrame() {
           *dst++ = palette565[two & 0x0F];  // second pixel: low nibble
         }
       }
-      if (artShow && sy >= ART_Y && sy < ART_Y + ART_S) {
+      if (art && sy >= ART_Y && sy < ART_Y + ART_S) {
         int ay = sy - ART_Y, in = artInset[ay];
-        const uint16_t* a = artBuf + ay * ART_S;
+        const uint16_t* a = art + ay * ART_S;
         for (int ax = in; ax < ART_S - in; ax++) {
           int ox = ART_X + ax + shiftX;
           if (ox >= 0 && ox < W) row[ox] = a[ax];
@@ -602,8 +603,10 @@ static void setTrack(const char* title, const char* artist) {
 // ---------------------------------------------------------------------------
 static char artWant[168] = "";          // "title artist" to look up
 static volatile bool artWantNew = false;
-static uint8_t* artJpg = nullptr;       // downloaded JPEG
-static constexpr size_t ART_JPG_MAX = 48 * 1024;
+static uint8_t* artJpg = nullptr;       // downloaded JPEG (only while loading)
+static size_t artJpgLen = 0;
+static constexpr size_t ART_JPG_MAX = 40 * 1024;
+static bool coverEnabled = false;
 static LGFX_Sprite artSprite;
 
 // Wi-Fi name and password: set over USB serial ("ssid ...", "pass ...") and
@@ -643,8 +646,15 @@ static String urlEncode(const char* s) {
   return o;
 }
 
-// Look up the cover and decode it into artBuf. Returns true on success.
-static bool fetchCover(const char* key) {
+static void logHeap(const char* what) {
+  Serial.printf("Cover: %s (free memory %u, largest block %u)\n", what,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+// Look up the cover and download the JPEG into artJpg. Returns true on success.
+// Memory is tight, so the picture buffer is reserved only after the search.
+static bool downloadCover(const char* key) {
   NetworkClientSecure tls;
   tls.setInsecure();  // public images only; no secrets are sent
   HTTPClient http;
@@ -674,22 +684,26 @@ static bool fetchCover(const char* key) {
   code = http.GET();
   size_t n = 0;
   if (code == 200) {
-    auto* st = http.getStreamPtr();
     int len = http.getSize();
-    uint32_t t0 = millis();
-    while (http.connected() && n < ART_JPG_MAX && (len < 0 || (int)n < len) &&
-           millis() - t0 < 8000) {
-      size_t av = st->available();
-      if (av) n += st->readBytes(artJpg + n, min(av, ART_JPG_MAX - n));
-      else vTaskDelay(pdMS_TO_TICKS(5));
+    size_t cap = (len > 0 && (size_t)len < ART_JPG_MAX) ? (size_t)len : ART_JPG_MAX;
+    artJpg = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_8BIT);
+    if (!artJpg) {
+      logHeap("no memory for the picture");
+    } else {
+      auto* st = http.getStreamPtr();
+      uint32_t t0 = millis();
+      while (http.connected() && n < cap && millis() - t0 < 8000) {
+        size_t av = st->available();
+        if (av) n += st->readBytes(artJpg + n, min(av, cap - n));
+        else vTaskDelay(pdMS_TO_TICKS(5));
+      }
     }
+  } else {
+    Serial.printf("Cover: picture HTTP %d\n", code);
   }
   http.end();
-  if (n < 100 || artWantNew) return false;
-  artSprite.fillScreen(0);
-  bool ok = artSprite.drawJpg(artJpg, n, 0, 0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
-  Serial.printf("Cover: %u bytes, %s\n", (unsigned)n, ok ? "shown" : "decode failed");
-  return ok;
+  artJpgLen = n;
+  return n >= 100;
 }
 
 static void artTask(void*) {
@@ -703,45 +717,63 @@ static void artTask(void*) {
     strlcpy(key, artWant, sizeof(key));
     artWantNew = false;
     taskEXIT_CRITICAL(&trackMux);
+
+    // Give the old cover's memory back before Wi-Fi starts.
     artValid = false;
-    if (!key[0] || !wifiUp()) continue;
-    bool ok = fetchCover(key);
-    if (ok && !artWantNew) artValid = true;
-    if (!artWantNew) wifiDown();
+    vTaskDelay(pdMS_TO_TICKS(150));  // let a running screen update finish
+    if (artBuf) {
+      uint16_t* old = artBuf;
+      artBuf = nullptr;
+      free(old);
+    }
+    if (!key[0]) continue;
+
+    logHeap("starting Wi-Fi");
+    bool ok = wifiUp() && downloadCover(key);
+    wifiDown();  // frees Wi-Fi memory before the picture is decoded
+    if (ok && !artWantNew) {
+      uint16_t* buf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
+      if (buf) {
+        artSprite.setBuffer(buf, ART_S, ART_S, 16);
+        artSprite.fillScreen(0);
+        ok = artSprite.drawJpg(artJpg, artJpgLen, 0, 0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
+        Serial.printf("Cover: %u bytes, %s\n", (unsigned)artJpgLen, ok ? "shown" : "decode failed");
+        if (ok) {
+          artBuf = buf;
+          artValid = true;
+        } else {
+          free(buf);
+        }
+      } else {
+        logHeap("no memory to show the picture");
+      }
+    }
+    free(artJpg);
+    artJpg = nullptr;
   }
 }
 
 static void setupCover() {
-  if (artBuf) return;  // already running
+  if (coverEnabled) return;  // already running
   if (prefs.isKey("ssid")) prefs.getString("ssid", wifiSsid, sizeof(wifiSsid));
   if (prefs.isKey("pass")) prefs.getString("pass", wifiPass, sizeof(wifiPass));
   if (!wifiSsid[0]) {
     Serial.println("Cover: no Wi-Fi set. Over USB serial type: ssid <name>, then pass <password>");
     return;
   }
-  artBuf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
-  artJpg = (uint8_t*)heap_caps_malloc(ART_JPG_MAX, MALLOC_CAP_8BIT);
-  if (!artBuf || !artJpg) {
-    Serial.println("Cover: not enough memory");
-    free(artBuf);
-    free(artJpg);
-    artBuf = nullptr;
-    artJpg = nullptr;
-    return;
-  }
   artSprite.setColorDepth(16);
-  artSprite.setBuffer(artBuf, ART_S, ART_S, 16);
   for (int y = 0; y < ART_S; y++) {  // rounded corners
     int d = y < ART_R ? ART_R - y : (y >= ART_S - ART_R ? y - (ART_S - ART_R - 1) : 0);
     artInset[y] = d ? (uint8_t)lroundf(ART_R - sqrtf((float)(ART_R * ART_R - (d - 0.5f) * (d - 0.5f)))) : 0;
   }
   WiFi.mode(WIFI_OFF);
+  coverEnabled = true;
   xTaskCreate(artTask, "cover", 12288, nullptr, 1, nullptr);
 }
 
 // Runs in loop(): ask for a new cover when the song changes.
 static void checkCoverWanted() {
-  if (!artBuf) return;
+  if (!coverEnabled) return;
   static uint32_t last = 0;
   if (millis() - last < 500) return;
   last = millis();
@@ -2087,7 +2119,7 @@ static void serialHelp() {
 }
 
 static void wifiChanged() {
-  if (!artBuf) setupCover();
+  if (!coverEnabled) setupCover();
   taskENTER_CRITICAL(&trackMux);
   artWant[0] = 0;  // look up the cover of the current song again
   taskEXIT_CRITICAL(&trackMux);
