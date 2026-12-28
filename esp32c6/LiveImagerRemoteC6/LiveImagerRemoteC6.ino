@@ -614,15 +614,18 @@ static LGFX_Sprite artSprite;
 static char wifiSsid[33] = WIFI_SSID;
 static char wifiPass[65] = WIFI_PASSWORD;
 
+// Wi-Fi stays connected (reconnects by itself) while the device is on.
 static bool wifiUp() {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(wifiSsid, wifiPass);
   for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(100));
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Cover: Wi-Fi not connected");
+    Serial.printf("Cover: Wi-Fi \"%s\" not connected (status %d)\n", wifiSsid, (int)WiFi.status());
     return false;
   }
+  Serial.printf("Wi-Fi connected to \"%s\", IP %s\n", wifiSsid, WiFi.localIP().toString().c_str());
   return true;
 }
 
@@ -707,6 +710,9 @@ static bool downloadCover(const char* key) {
 }
 
 static void artTask(void*) {
+  logHeap("connecting Wi-Fi");
+  wifiUp();
+  logHeap("after Wi-Fi start");
   for (;;) {
     if (!artWantNew) {
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -728,9 +734,7 @@ static void artTask(void*) {
     }
     if (!key[0]) continue;
 
-    logHeap("starting Wi-Fi");
     bool ok = wifiUp() && downloadCover(key);
-    wifiDown();  // frees Wi-Fi memory before the picture is decoded
     if (ok && !artWantNew) {
       uint16_t* buf = (uint16_t*)heap_caps_malloc(ART_S * ART_S * 2, MALLOC_CAP_8BIT);
       if (buf) {
@@ -766,7 +770,6 @@ static void setupCover() {
     int d = y < ART_R ? ART_R - y : (y >= ART_S - ART_R ? y - (ART_S - ART_R - 1) : 0);
     artInset[y] = d ? (uint8_t)lroundf(ART_R - sqrtf((float)(ART_R * ART_R - (d - 0.5f) * (d - 0.5f)))) : 0;
   }
-  WiFi.mode(WIFI_OFF);
   coverEnabled = true;
   xTaskCreate(artTask, "cover", 12288, nullptr, 1, nullptr);
 }
@@ -2119,6 +2122,7 @@ static void serialHelp() {
 }
 
 static void wifiChanged() {
+  if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect();  // use the new name/password
   if (!coverEnabled) setupCover();
   taskENTER_CRITICAL(&trackMux);
   artWant[0] = 0;  // look up the cover of the current song again

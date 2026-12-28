@@ -29,7 +29,7 @@ The clock page shows the cover of the playing song in place of the time. The pho
    * Type `pass YourWifiPassword` and press Enter.
    * The setting is kept in the device's flash, also after switching off. `wifi` shows the setting and loads the cover again; `wifi off` removes it.
    * Alternatively, enter `WIFI_SSID` and `WIFI_PASSWORD` in `config.h` before building.
-2. When the song changes, Wi-Fi is switched on, the cover is downloaded (a few seconds), and Wi-Fi is switched off again to save power.
+2. Wi-Fi stays connected while the device is on (it reconnects by itself). When the song changes, the cover is downloaded (a few seconds).
 
 Only the song title and artist are sent to Apple's search. While loading, or if no cover is found, a music note is shown. When nothing is playing, the time is shown.
 
@@ -63,6 +63,8 @@ While the screen is on, it is refreshed **every 10 minutes**: for about half a s
 **Ready-made file:** open the GitHub **Actions** tab → **Build ESP32-C6 AMOLED firmware** → the newest green run → **Artifacts** → `LiveImagerRemote-esp32c6-amoled`.
 In Chrome, open <https://espressif.github.io/esptool-js/>, connect the board, and flash `LiveImagerRemoteC6-full.bin` at **0x0**.
 If it doesn't connect, hold **BOOT** while plugging in the USB cable.
+
+**Updating later without losing settings:** the full file overwrites the saved settings (Wi-Fi, brightness). For updates, flash only **`LiveImagerRemoteC6.ino.bin` at 0x10000** (it is in the same download). Use the full file at 0x0 only the first time or if the device no longer starts.
 
 **Arduino IDE:** install *esp32 by Espressif* (3.x) and the libraries **NimBLE-Arduino**, **LovyanGFX** and **XPowersLib**.
 Open `LiveImagerRemoteC6/LiveImagerRemoteC6.ino` and set *Board* to **ESP32C6 Dev Module**, *USB CDC On Boot* to **Enabled** and *Partition Scheme* to **Huge APP**. Then click Upload.
