@@ -166,22 +166,6 @@ static void setPaletteEntry(int i, uint32_t rgb) {
 static constexpr int STRIP_ROWS = 8;  // small, to leave memory for Wi-Fi
 static uint16_t stripBuf[W * STRIP_ROWS];
 
-// Draw the cover JPEG onto the panel, with rounded corners.
-static void drawCoverOnPanel() {
-  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
-  lcd.startWrite();
-  lcd.fillRect(ax0, ay0, ART_S, ART_S, 0);
-  bool ok = lcd.drawJpg(artJpg, artJpgLen, ax0, ay0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
-  for (int y = 0; y < ART_S; y++) {
-    int in = artInset[y];
-    if (!in) continue;
-    lcd.fillRect(ax0, ay0 + y, in, 1, 0);
-    lcd.fillRect(ax0 + ART_S - in, ay0 + y, in, 1, 0);
-  }
-  lcd.endWrite();
-  if (!ok) Serial.println("Cover: picture could not be decoded");
-}
-
 // AMOLED care: the whole picture is moved by a few pixels at every screen
 // refresh (pixel shift), so fixed parts do not burn in. shiftX is even.
 static int shiftX = 0, shiftY = 0;
@@ -243,6 +227,22 @@ static void pushFrame() {
     lcd.clearClipRect();
   }
   lcd.endWrite();
+}
+
+// Draw the cover JPEG onto the panel, with rounded corners.
+static void drawCoverOnPanel() {
+  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
+  lcd.startWrite();
+  lcd.fillRect(ax0, ay0, ART_S, ART_S, 0);
+  bool ok = lcd.drawJpg(artJpg, artJpgLen, ax0, ay0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
+  for (int y = 0; y < ART_S; y++) {
+    int in = artInset[y];
+    if (!in) continue;
+    lcd.fillRect(ax0, ay0 + y, in, 1, 0);
+    lcd.fillRect(ax0 + ART_S - in, ay0 + y, in, 1, 0);
+  }
+  lcd.endWrite();
+  if (!ok) Serial.println("Cover: picture could not be decoded");
 }
 
 // Every AMOLED_REFRESH_MS: black - white - black over the whole screen,
