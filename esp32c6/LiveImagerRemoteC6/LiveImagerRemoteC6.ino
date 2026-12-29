@@ -752,7 +752,8 @@ static bool downloadCover(const char* key) {
     int size = SIZES[si];
     String url = art;
     char px[16];
-    snprintf(px, sizeof(px), "%dx%dbb", size, size);
+    // "-60": JPEG quality 60, so the large picture fits in memory.
+    snprintf(px, sizeof(px), size > 240 ? "%dx%dbb-60" : "%dx%dbb", size, size);
     url.replace("100x100bb", px);
     code = -1;
     for (int attempt = 0; attempt < 3 && code != 200; attempt++) {
@@ -765,8 +766,9 @@ static bool downloadCover(const char* key) {
         http.end();
       }
     }
-    if (code != 200) return false;
+    if (code != 200) continue;  // try the next size
     int len = http.getSize();
+    Serial.printf("Cover: loading %dx%d, %d bytes\n", size, size, len);
     size_t reserve = 24 * 1024;  // keep memory for Bluetooth and Wi-Fi
     bool fits = len < 0 || (size_t)len + reserve < heap_caps_get_free_size(MALLOC_CAP_8BIT);
     bool ok = fits;
@@ -819,7 +821,7 @@ static bool downloadCover(const char* key) {
       continue;
     }
     freeCover();
-    logHeap("picture too big, trying smaller");
+    logHeap(n >= 100 ? "picture too big, trying smaller" : "download failed, trying smaller");
     if (artWantNew) return false;
   }
   return false;
