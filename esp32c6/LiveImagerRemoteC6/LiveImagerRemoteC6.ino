@@ -717,12 +717,16 @@ static bool downloadCover(const char* key) {
   tls.setInsecure();  // public images only; no secrets are sent
   HTTPClient http;
   http.setTimeout(8000);
+  http.setReuse(false);  // new connection for each request (different servers)
 
   String url = "https://itunes.apple.com/search?entity=song&limit=1&term=" + urlEncode(key);
   if (!http.begin(tls, url)) return false;
   int code = http.GET();
+  if (code != 200)
+    Serial.printf("Cover: search HTTP %d (%s)\n", code, http.errorToString(code).c_str());
   String body = code == 200 ? http.getString() : String();
   http.end();
+  tls.stop();
   int i = body.indexOf("\"artworkUrl100\":\"");
   if (i < 0) {
     Serial.printf("Cover: not found (HTTP %d)\n", code);
@@ -742,13 +746,18 @@ static bool downloadCover(const char* key) {
     char px[16];
     snprintf(px, sizeof(px), "%dx%dbb", size, size);
     url.replace("100x100bb", px);
-    if (!http.begin(tls, url)) return false;
-    code = http.GET();
-    if (code != 200) {
-      Serial.printf("Cover: picture HTTP %d\n", code);
-      http.end();
-      return false;
+    code = -1;
+    for (int attempt = 0; attempt < 3 && code != 200; attempt++) {
+      if (attempt) vTaskDelay(pdMS_TO_TICKS(500));
+      tls.stop();
+      if (!http.begin(tls, url)) return false;
+      code = http.GET();
+      if (code != 200) {
+        Serial.printf("Cover: picture HTTP %d (%s)\n", code, http.errorToString(code).c_str());
+        http.end();
+      }
     }
+    if (code != 200) return false;
     int len = http.getSize();
     size_t reserve = 24 * 1024;  // keep memory for Bluetooth and Wi-Fi
     bool fits = len < 0 || (size_t)len + reserve < heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -780,6 +789,7 @@ static bool downloadCover(const char* key) {
       }
     }
     http.end();
+    tls.stop();
     if (ok && n >= 100) {
       artJpgLen = n;
       Serial.printf("Cover: %dx%d, %u bytes\n", size, size, (unsigned)n);
