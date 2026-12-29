@@ -722,6 +722,7 @@ static void logHeap(const char* what) {
 static bool downloadCover(const char* key) {
   NetworkClientSecure tls;
   tls.setInsecure();  // public images only; no secrets are sent
+  NetworkClient plain;  // pictures: plain HTTP needs ~40 KB less memory
   HTTPClient http;
   http.setTimeout(8000);
   http.setReuse(false);  // new connection for each request (different servers)
@@ -755,21 +756,27 @@ static bool downloadCover(const char* key) {
     // "-60": JPEG quality 60, so the large picture fits in memory.
     snprintf(px, sizeof(px), size > 240 ? "%dx%dbb-60" : "%dx%dbb", size, size);
     url.replace("100x100bb", px);
+    // First plain HTTP (more memory left for the picture), then HTTPS.
+    String plainUrl = url;
+    plainUrl.replace("https://", "http://");
     code = -1;
-    for (int attempt = 0; attempt < 3 && code != 200; attempt++) {
-      if (attempt) vTaskDelay(pdMS_TO_TICKS(500));
+    for (int attempt = 0; attempt < 4 && code != 200; attempt++) {
+      if (attempt) vTaskDelay(pdMS_TO_TICKS(300));
       tls.stop();
-      if (!http.begin(tls, url)) return false;
+      plain.stop();
+      bool usePlain = attempt < 2;
+      if (usePlain ? !http.begin(plain, plainUrl) : !http.begin(tls, url)) return false;
       code = http.GET();
       if (code != 200) {
-        Serial.printf("Cover: picture HTTP %d (%s)\n", code, http.errorToString(code).c_str());
+        Serial.printf("Cover: picture %s %d (%s)\n", usePlain ? "HTTP" : "HTTPS", code,
+                      http.errorToString(code).c_str());
         http.end();
       }
     }
     if (code != 200) continue;  // try the next size
     int len = http.getSize();
     Serial.printf("Cover: loading %dx%d, %d bytes\n", size, size, len);
-    size_t reserve = 24 * 1024;  // keep memory for Bluetooth and Wi-Fi
+    size_t reserve = 12 * 1024;  // keep memory for Bluetooth and Wi-Fi
     bool fits = len < 0 || (size_t)len + reserve < heap_caps_get_free_size(MALLOC_CAP_8BIT);
     bool ok = fits;
     uint32_t n = 0;
@@ -800,6 +807,7 @@ static bool downloadCover(const char* key) {
     }
     http.end();
     tls.stop();
+    plain.stop();
     if (ok && n >= 100) {
       artJpgLen = n;
       // Progressive JPEGs (marker FF C2) cannot be decoded here.
@@ -821,7 +829,8 @@ static bool downloadCover(const char* key) {
       continue;
     }
     freeCover();
-    logHeap(n >= 100 ? "picture too big, trying smaller" : "download failed, trying smaller");
+    Serial.printf("Cover: stopped at %u of %d bytes\n", (unsigned)n, len);
+    logHeap("trying smaller");
     if (artWantNew) return false;
   }
   return false;
