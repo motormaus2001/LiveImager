@@ -185,6 +185,8 @@ static uint32_t artJpgLen = 0;
 static volatile bool artValid = false;  // artChunks hold the current song's cover
 static bool artShow = false;            // set by render()
 static bool artOnScreen = false;        // cover is on the panel; keep its area
+static volatile int artSizeIdx = 0;     // first picture size to try (0 = largest)
+static volatile bool artRetry = false;  // picture could not be shown: try smaller
 
 static void freeCover() {
   for (int i = 0; i < artChunkCount; i++) free(artChunks[i]);
@@ -266,7 +268,7 @@ static void pushFrame() {
 }
 
 // Draw the cover JPEG onto the panel, scaled to fill the screen.
-static void drawCoverOnPanel() {
+static bool drawCoverOnPanel() {
   CoverData data;
   lcd.startWrite();
   lcd.setClipRect(0, COVER_TOP, W, H - COVER_TOP);
@@ -274,7 +276,12 @@ static void drawCoverOnPanel() {
   bool ok = lcd.drawJpg(&data, shiftX, shiftY, W, H, 0, 0, 0.0f, 0.0f);
   lcd.clearClipRect();
   lcd.endWrite();
-  if (!ok) Serial.println("Cover: picture could not be decoded");
+  if (!ok) {
+    Serial.printf("Cover: picture could not be shown (free memory %u, largest block %u)\n",
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  }
+  return ok;
 }
 
 // Every AMOLED_REFRESH_MS: black - white - black over the whole screen,
@@ -741,7 +748,8 @@ static bool downloadCover(const char* key) {
 
   // Largest size first; smaller if there is not enough memory.
   static const int SIZES[] = {480, 360, 240};
-  for (int size : SIZES) {
+  for (int si = artSizeIdx; si < 3; si++) {
+    int size = SIZES[si];
     String url = art;
     char px[16];
     snprintf(px, sizeof(px), "%dx%dbb", size, size);
@@ -792,8 +800,23 @@ static bool downloadCover(const char* key) {
     tls.stop();
     if (ok && n >= 100) {
       artJpgLen = n;
-      Serial.printf("Cover: %dx%d, %u bytes\n", size, size, (unsigned)n);
-      return true;
+      // Progressive JPEGs (marker FF C2) cannot be decoded here.
+      bool progressive = false;
+      uint32_t lim = min(n, ART_CHUNK);
+      for (uint32_t k = 0; k + 1 < lim; k++) {
+        if (artChunks[0][k] != 0xFF) continue;
+        uint8_t m = artChunks[0][k + 1];
+        if (m == 0xC2) progressive = true;
+        if (m == 0xC0 || m == 0xC2 || m == 0xDA) break;
+      }
+      Serial.printf("Cover: %dx%d, %u bytes%s\n", size, size, (unsigned)n,
+                    progressive ? ", progressive (cannot be shown)" : "");
+      if (!progressive) {
+        artSizeIdx = si;
+        return true;
+      }
+      freeCover();
+      continue;
     }
     freeCover();
     logHeap("picture too big, trying smaller");
@@ -807,6 +830,16 @@ static void artTask(void*) {
   wifiUp();
   logHeap("after Wi-Fi start");
   for (;;) {
+    if (artRetry) {  // last picture could not be shown: next smaller size
+      artRetry = false;
+      if (artSizeIdx < 2) {
+        artSizeIdx = artSizeIdx + 1;
+        artWantNew = true;
+      } else {
+        freeCover();
+        Serial.println("Cover: no size could be shown");
+      }
+    }
     if (!artWantNew) {
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
@@ -861,6 +894,7 @@ static void checkCoverWanted() {
     strlcpy(artWant, key, sizeof(artWant));
     artWantNew = true;
     artValid = false;
+    artSizeIdx = 0;
   }
   taskEXIT_CRITICAL(&trackMux);
 }
@@ -1769,8 +1803,14 @@ static void render() {
   drawFlash();
   pushFrame();
   if (artShow && !artOnScreen) {
-    drawCoverOnPanel();
-    artOnScreen = true;
+    if (drawCoverOnPanel()) {
+      artOnScreen = true;
+    } else {
+      // Show the music note and song title instead of a black screen, and
+      // fetch a smaller picture.
+      artValid = false;
+      artRetry = true;
+    }
   }
 }
 
