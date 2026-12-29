@@ -23,8 +23,8 @@
  *  - Notifications from the iPhone (Apple Notification Center Service)
  *    are shown like on an Apple Watch; calls can be accepted or declined.
  *  - Double tap (not on a button): pause the music and start Siri.
- *  - Battery: centred bar along the top edge (width = charge level,
- *    green / yellow / red), animated while charging. Symbol and percentage
+ *  - Battery: 100-segment bar along the top edge, filled from the left
+ *    (green / yellow / red), animated while charging. Symbol and percentage
  *    on the brightness page.
  *  - AMOLED care: every 10 min a short screen refresh and a 2-pixel shift.
  *  - Sleeps after 1 min without a Bluetooth connection, or after 10 min
@@ -173,20 +173,56 @@ static int shiftX = 0, shiftY = 0;
 // Album cover (clock page). The downloaded JPEG is drawn straight onto the
 // panel (no picture buffer: memory is too tight), and pushFrame() then
 // leaves that square alone until the cover is hidden again.
-static constexpr int ART_S = 180, ART_X = CX - ART_S / 2, ART_Y = 48, ART_R = 22;
-static uint8_t* artJpg = nullptr;       // downloaded JPEG of the current song
-static size_t artJpgLen = 0;
-static volatile bool artValid = false;  // artJpg holds the current song's cover
+// The cover fills the whole screen below the battery bar.
+static constexpr int COVER_TOP = 10;    // battery bar height
+// The JPEG is kept in 4 KB pieces: memory is split up, so one large block
+// is often not free.
+static constexpr uint32_t ART_CHUNK = 4096;
+static constexpr int ART_MAX_CHUNKS = 24;   // at most 96 KB
+static uint8_t* artChunks[ART_MAX_CHUNKS];
+static int artChunkCount = 0;
+static uint32_t artJpgLen = 0;
+static volatile bool artValid = false;  // artChunks hold the current song's cover
 static bool artShow = false;            // set by render()
-static bool artOnScreen = false;        // cover is on the panel; keep its square
-static uint8_t artInset[ART_S];         // rounded corners: pixels cut per row
+static bool artOnScreen = false;        // cover is on the panel; keep its area
+
+static void freeCover() {
+  for (int i = 0; i < artChunkCount; i++) free(artChunks[i]);
+  artChunkCount = 0;
+  artJpgLen = 0;
+}
+
+// Lets the JPEG decoder read the pieces as one file.
+struct CoverData : public lgfx::DataWrapper {
+  uint32_t pos = 0;
+  int read(uint8_t* buf, uint32_t len) override {
+    if (pos >= artJpgLen) return 0;
+    if (len > artJpgLen - pos) len = artJpgLen - pos;
+    uint32_t done = 0;
+    while (done < len) {
+      uint32_t c = pos / ART_CHUNK, o = pos % ART_CHUNK;
+      uint32_t n = min(len - done, ART_CHUNK - o);
+      memcpy(buf + done, artChunks[c] + o, n);
+      done += n;
+      pos += n;
+    }
+    return done;
+  }
+  void skip(int32_t offset) override { pos += offset; }
+  bool seek(uint32_t offset) override {
+    pos = offset;
+    return true;
+  }
+  void close(void) override {}
+  int32_t tell(void) override { return pos; }
+};
 
 static void pushFrame() {
   const uint8_t* fb = (const uint8_t*)cv.getBuffer();
   if (!fb) return;
   const uint16_t black = palette565[C_BG];
-  // Square kept free for the cover (panel coordinates)
-  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
+  // Area kept free for the cover (panel coordinates): all but the battery bar
+  const int ax0 = 0, ay0 = COVER_TOP, aw = W, ah = H - COVER_TOP;
   lcd.startWrite();
   for (int y = 0; y < H; y += STRIP_ROWS) {
     uint16_t* dst = stripBuf;
@@ -209,7 +245,7 @@ static void pushFrame() {
         }
       }
     }
-    int oy0 = max(y, ay0), oy1 = min(y + STRIP_ROWS, ay0 + ART_S);
+    int oy0 = max(y, ay0), oy1 = min(y + STRIP_ROWS, ay0 + ah);
     if (!artOnScreen || oy0 >= oy1) {
       lcd.pushImage(0, y, W, STRIP_ROWS, (const lgfx::swap565_t*)stripBuf);
       continue;
@@ -217,7 +253,7 @@ static void pushFrame() {
     // This strip crosses the cover: send everything around it.
     const int clip[4][4] = {{0, y, W, oy0 - y},
                             {0, oy0, ax0, oy1 - oy0},
-                            {ax0 + ART_S, oy0, W - ax0 - ART_S, oy1 - oy0},
+                            {ax0 + aw, oy0, W - ax0 - aw, oy1 - oy0},
                             {0, oy1, W, y + STRIP_ROWS - oy1}};
     for (auto& c : clip) {
       if (c[2] <= 0 || c[3] <= 0) continue;
@@ -229,18 +265,14 @@ static void pushFrame() {
   lcd.endWrite();
 }
 
-// Draw the cover JPEG onto the panel, with rounded corners.
+// Draw the cover JPEG onto the panel, scaled to fill the screen.
 static void drawCoverOnPanel() {
-  const int ax0 = ART_X + shiftX, ay0 = ART_Y + shiftY;
+  CoverData data;
   lcd.startWrite();
-  lcd.fillRect(ax0, ay0, ART_S, ART_S, 0);
-  bool ok = lcd.drawJpg(artJpg, artJpgLen, ax0, ay0, ART_S, ART_S, 0, 0, 0.0f, 0.0f);
-  for (int y = 0; y < ART_S; y++) {
-    int in = artInset[y];
-    if (!in) continue;
-    lcd.fillRect(ax0, ay0 + y, in, 1, 0);
-    lcd.fillRect(ax0 + ART_S - in, ay0 + y, in, 1, 0);
-  }
+  lcd.setClipRect(0, COVER_TOP, W, H - COVER_TOP);
+  lcd.fillRect(0, COVER_TOP, W, H - COVER_TOP, 0);
+  bool ok = lcd.drawJpg(&data, shiftX, shiftY, W, H, 0, 0, 0.0f, 0.0f);
+  lcd.clearClipRect();
   lcd.endWrite();
   if (!ok) Serial.println("Cover: picture could not be decoded");
 }
@@ -630,7 +662,6 @@ static void setTrack(const char* title, const char* artist) {
 // ---------------------------------------------------------------------------
 static char artWant[168] = "";          // "title artist" to look up
 static volatile bool artWantNew = false;
-static constexpr size_t ART_JPG_MAX = 40 * 1024;
 static bool coverEnabled = false;
 
 // Wi-Fi name and password: set over USB serial ("ssid ...", "pass ...") and
@@ -679,7 +710,7 @@ static void logHeap(const char* what) {
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
-// Look up the cover and download the JPEG into artJpg. Returns true on success.
+// Look up the cover and download the JPEG into artChunks. Returns true on success.
 // Memory is tight, so the picture buffer is reserved only after the search.
 static bool downloadCover(const char* key) {
   NetworkClientSecure tls;
@@ -702,35 +733,63 @@ static bool downloadCover(const char* key) {
   if (j < 0) return false;
   String art = body.substring(i, j);
   body = String();
-  char size[16];
-  snprintf(size, sizeof(size), "%dx%dbb", ART_S, ART_S);
-  art.replace("100x100bb", size);
   if (artWantNew) return false;  // song changed meanwhile
 
-  if (!http.begin(tls, art)) return false;
-  code = http.GET();
-  size_t n = 0;
-  if (code == 200) {
+  // Largest size first; smaller if there is not enough memory.
+  static const int SIZES[] = {480, 360, 240};
+  for (int size : SIZES) {
+    String url = art;
+    char px[16];
+    snprintf(px, sizeof(px), "%dx%dbb", size, size);
+    url.replace("100x100bb", px);
+    if (!http.begin(tls, url)) return false;
+    code = http.GET();
+    if (code != 200) {
+      Serial.printf("Cover: picture HTTP %d\n", code);
+      http.end();
+      return false;
+    }
     int len = http.getSize();
-    size_t cap = (len > 0 && (size_t)len < ART_JPG_MAX) ? (size_t)len : ART_JPG_MAX;
-    artJpg = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_8BIT);
-    if (!artJpg) {
-      logHeap("no memory for the picture");
-    } else {
+    size_t reserve = 24 * 1024;  // keep memory for Bluetooth and Wi-Fi
+    bool fits = len < 0 || (size_t)len + reserve < heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    bool ok = fits;
+    uint32_t n = 0;
+    if (fits) {
       auto* st = http.getStreamPtr();
       uint32_t t0 = millis();
-      while (http.connected() && n < cap && millis() - t0 < 8000) {
+      while (http.connected() && (len < 0 || (int)n < len) && millis() - t0 < 10000) {
+        if (n == (uint32_t)artChunkCount * ART_CHUNK) {  // need a new piece
+          uint8_t* c = nullptr;
+          if (artChunkCount < ART_MAX_CHUNKS &&
+              heap_caps_get_free_size(MALLOC_CAP_8BIT) > reserve)
+            c = (uint8_t*)heap_caps_malloc(ART_CHUNK, MALLOC_CAP_8BIT);
+          if (!c) {
+            ok = false;
+            break;
+          }
+          artChunks[artChunkCount++] = c;
+        }
+        size_t room = (uint32_t)artChunkCount * ART_CHUNK - n;
         size_t av = st->available();
-        if (av) n += st->readBytes(artJpg + n, min(av, cap - n));
-        else vTaskDelay(pdMS_TO_TICKS(5));
+        if (av) {
+          uint32_t o = n % ART_CHUNK;
+          n += st->readBytes(artChunks[n / ART_CHUNK] + o, min(min(av, room), (size_t)(ART_CHUNK - o)));
+        } else {
+          vTaskDelay(pdMS_TO_TICKS(5));
+        }
       }
     }
-  } else {
-    Serial.printf("Cover: picture HTTP %d\n", code);
+    http.end();
+    if (ok && n >= 100) {
+      artJpgLen = n;
+      Serial.printf("Cover: %dx%d, %u bytes\n", size, size, (unsigned)n);
+      return true;
+    }
+    freeCover();
+    logHeap("picture too big, trying smaller");
+    if (artWantNew) return false;
   }
-  http.end();
-  artJpgLen = n;
-  return n >= 100;
+  return false;
 }
 
 static void artTask(void*) {
@@ -751,21 +810,16 @@ static void artTask(void*) {
     // Hide the old cover and give its memory back.
     artValid = false;
     vTaskDelay(pdMS_TO_TICKS(300));  // let a running screen update finish
-    free(artJpg);
-    artJpg = nullptr;
-    artJpgLen = 0;
+    freeCover();
     if (!key[0]) continue;
 
     bool ok = wifiUp() && downloadCover(key);
     // A JPEG starts with FF D8.
-    if (ok && artJpgLen > 2 && artJpg[0] == 0xFF && artJpg[1] == 0xD8 && !artWantNew) {
-      Serial.printf("Cover: %u bytes, shown\n", (unsigned)artJpgLen);
+    if (ok && artJpgLen > 2 && artChunks[0][0] == 0xFF && artChunks[0][1] == 0xD8 && !artWantNew) {
       artValid = true;
     } else {
       if (ok) Serial.println("Cover: download is not a picture");
-      free(artJpg);
-      artJpg = nullptr;
-      artJpgLen = 0;
+      freeCover();
     }
   }
 }
@@ -777,10 +831,6 @@ static void setupCover() {
   if (!wifiSsid[0]) {
     Serial.println("Cover: no Wi-Fi set. Over USB serial type: ssid <name>, then pass <password>");
     return;
-  }
-  for (int y = 0; y < ART_S; y++) {  // rounded corners
-    int d = y < ART_R ? ART_R - y : (y >= ART_S - ART_R ? y - (ART_S - ART_R - 1) : 0);
-    artInset[y] = d ? (uint8_t)lroundf(ART_R - sqrtf((float)(ART_R * ART_R - (d - 0.5f) * (d - 0.5f)))) : 0;
   }
   coverEnabled = true;
   xTaskCreate(artTask, "cover", 12288, nullptr, 1, nullptr);
@@ -1256,12 +1306,10 @@ static int batteryColour() {
 }
 
 // Battery: bar along the top edge made of 100 segments, one per percent,
-// lit from the centre outwards: 0 % = no bar, 50 % = the middle half,
-// 100 % = the full width.
-static constexpr int BATT_BAR_H = 10;
+// filled from the left: 0 % = empty, 1 % = 1 segment ... 100 % = 100.
+static constexpr int BATT_BAR_H = COVER_TOP;
 static void drawBatterySegments(int count, int col) {
-  int first = 50 - count / 2;
-  for (int i = first; i < first + count; i++) {
+  for (int i = 0; i < count; i++) {
     if (i < 0 || i > 99) continue;
     int x0 = i * W / 100, x1 = (i + 1) * W / 100;
     cv.fillRect(x0, 0, x1 - x0 - 1, BATT_BAR_H, col);  // 1-pixel gap
@@ -1273,15 +1321,14 @@ static void drawBattery() {
   int col = batteryColour();
   drawBatterySegments(batteryPercent, col);
   if (batteryCharging) {
-    // Charging animation: one segment after the other is added at both
-    // ends up to 100 % (1.5 s); the newest ones are white.
+    // Charging animation: one segment after the other is added on the
+    // right up to 100 % (1.5 s); the newest one is white.
     uint32_t phase = millis() % 1500;
     int from = batteryPercent >= 98 ? 0 : batteryPercent;
     int count = from + (int)((100 - from) * phase / 1500);
     if (count > from) drawBatterySegments(count, col);
-    int first = 50 - count / 2;
-    for (int i : {first, first + count - 1}) {
-      if (i < 0 || i > 99) continue;
+    int i = count - 1;
+    if (i >= 0 && i <= 99) {
       int x0 = i * W / 100, x1 = (i + 1) * W / 100;
       cv.fillRect(x0, 0, x1 - x0 - 1, BATT_BAR_H, C_TEXT);
     }
@@ -1568,7 +1615,6 @@ static void drawNowPlayingCard() {
   // Text from an app arrives as one line in "title".
   if (!title[0] && line[0]) strlcpy(title, line, sizeof(title));
 
-  cv.fillRoundRect(CARD_X, CARD_Y, CARD_W, CARD_H, 28, C_AMBER_BG);
 
   cv.setTextSize(1);
   cv.setTextDatum(lgfx::textdatum::middle_left);
@@ -1601,11 +1647,9 @@ static void drawNowPlayingCard() {
   }
 }
 
-// Music note on a rounded square: shown while the cover is loading or if
-// there is none.
+// Music note: shown while the cover is loading or if there is none.
 static void drawCoverPlaceholder() {
-  cv.fillRoundRect(ART_X, ART_Y, ART_S, ART_S, ART_R, C_AMBER_BG);
-  int cx = CX, cy = ART_Y + ART_S / 2;
+  int cx = CX, cy = 140;
   cv.fillEllipse(cx - 30, cy + 34, 20, 15, C_AMBER);
   cv.fillEllipse(cx + 32, cy + 22, 20, 15, C_AMBER);
   cv.fillRect(cx - 14, cy - 46, 7, 82, C_AMBER);
@@ -1613,7 +1657,6 @@ static void drawCoverPlaceholder() {
   cv.fillTriangle(cx - 14, cy - 46, cx + 55, cy - 58, cx + 55, cy - 40, C_AMBER);
   cv.fillTriangle(cx - 14, cy - 46, cx + 55, cy - 40, cx - 14, cy - 28, C_AMBER);
 }
-
 static bool songKnown() {
   taskENTER_CRITICAL(&trackMux);
   bool k = trackTitle[0] || trackLine[0];
@@ -1623,8 +1666,8 @@ static bool songKnown() {
 
 static void drawClockFace() {
   if (songKnown()) {
-    // Album cover of the song instead of the time. The cover itself is
-    // laid over the frame in pushFrame(); draw the note while there is none.
+    // Album cover of the song, over the whole screen (drawn onto the panel
+    // in render()). While there is none: music note and song card.
     if (!artValid) drawCoverPlaceholder();
     drawNowPlayingCard();
     return;
@@ -1706,7 +1749,7 @@ static void drawBrightnessFace() {
 static void render() {
   cv.fillScreen(C_BG);
   bool flashing = flashText && millis() <= flashUntilMs;
-  artShow = artValid && artJpg && face == FACE_CLOCK && !notifVisible && !flashing && songKnown();
+  artShow = artValid && artJpgLen > 0 && face == FACE_CLOCK && !notifVisible && !flashing && songKnown();
   if (!artShow) artOnScreen = false;
   if (notifVisible) drawNotification();
   else if (face == FACE_AUDIO) drawAudioFace();

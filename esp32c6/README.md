@@ -6,12 +6,12 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 
 * **Bluetooth on and visible** as **"LiveImager Remote"** ("Just Works" pairing, no PIN).
 * **Page 1, Media:** amber-coloured square buttons for Previous, Play/Pause and Next, with Mute below. Text uses the iPhone default size (17 pt). Volume is on the side buttons.
-* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the **album cover of the playing song** at the top (the large time when nothing is playing) and a large "Now Playing" card with the song title (scrolls when it is long) and the artist.
+* **Page 3, Clock:** amber, in the style of the iPhone Lock Screen: the **album cover of the playing song over the whole screen** (below the battery bar). While the cover loads or if there is none: a music note and the song title; when nothing is playing: the large time. No amber boxes behind the text. The song title (scrolls when it is long) and the artist.
 * **On the clock page, swipe left = next song, swipe right = previous song.** A short "Next song" message confirms it. To leave the clock page, tap it (goes to the media page) or **draw a circle**: clockwise = next page, counter-clockwise = previous page.
 * After 10 s without activity it switches to the clock. **Tap** the clock to go back to the media page. **Swipe left or right** to move between the three pages: Media, Brightness, Clock (on the clock page the swipe changes the song instead). **Swipe up** for a brighter screen and **swipe down** for a darker one (10 % per swipe, on every page). Long-press the clock to re-read the time.
 * **Page 2, Brightness:** battery symbol and percentage at the top. Drag the slider or tap − / + (10 % steps). The setting is saved and kept after switching off.
 * **Side buttons:** **+/KEY** = Volume +, **BOOT/−** = Volume −, **PWR** (short press) = Play/Pause, **hold PWR for 2 s = switch off** (lowest power; a short press of PWR switches it on again). Hold + or − to repeat.
-* **Battery:** a bar along the top edge of the screen made of **100 segments, one per percent**, lit from the centre outwards: 0 % = no bar, 50 % = the middle half, 100 % = the full width. **Green 30–100 %, yellow 11–29 %, red 0–10 %.** While charging, segment after segment is added at both ends up to 100 %; the newest ones are white. The **Brightness page** also shows the battery symbol and the percentage (with a lightning bolt while charging). The level is also sent to the phone as the Bluetooth battery level.
+* **Battery:** a bar along the top edge of the screen made of **100 segments, one per percent, filled from the left**: 0 % = empty, 1 % = 1 segment, 2 % = 2 segments … 100 % = all 100. **Green 30–100 %, yellow 11–29 %, red 0–10 %.** While charging, segment after segment is added on the right up to 100 %; the newest one is white. The **Brightness page** also shows the battery symbol and the percentage (with a lightning bolt while charging). The level is also sent to the phone as the Bluetooth battery level.
 * **Double tap** anywhere that is not a button: **pauses the music and starts Siri** (iPhone). Siri is started with the Voice Command key held for 1 s (like the microphone key of an Apple keyboard). If Siri does not start, set `SIRI_METHOD 2` in `config.h` (holds the Home key instead) or `3` (both). On the iPhone, Siri must be on, and **Allow Siri When Locked** must be on if the phone is locked.
 * **Colour:** all amber parts are now **gold amber** (`GOLD_AMBER` in `config.h`).
 * **Clock keeps running when switched off:** time from the phone is stored in the board's real-time clock. On Android, set it once over USB serial with `T 2026-12-16 18:30:00` at 115200 baud, or from an app. Type any other text over serial to see all commands.
@@ -21,7 +21,7 @@ It works like the earlier ESP32-C3 version, adapted to this board:
 
 ## Album cover
 
-The clock page shows the cover of the playing song in place of the time. The phone does not send covers over Bluetooth, so the device looks the song up in **Apple's iTunes catalogue** (the same covers as Apple Music) over **Wi-Fi**:
+The clock page shows the cover of the playing song over the whole screen. The phone does not send covers over Bluetooth, so the device looks the song up in **Apple's iTunes catalogue** (the same covers as Apple Music) over **Wi-Fi**:
 
 1. Set your Wi-Fi once over USB (works with the ready-made file from GitHub, 2.4 GHz networks only):
    * Connect the board by USB. In Chrome or Edge open <https://googlechromelabs.github.io/serial-terminal/>, click **Connect** and choose the board's port. (Close the esptool page first: its console cannot send text, and only one page can use the port.) The Arduino IDE *Serial Monitor* at 115200 baud works too.
